@@ -14,7 +14,9 @@ I2SRecordingDevice::I2SRecordingDevice(UDPServer& udp_server) : _udp_server(udp_
 
 void I2SRecordingDevice::begin(const AudioConfiguration& audio_config) {
     _enable_audio_processing = audio_config.enable_audio_processing;
-    _microphone_gain_bits = audio_config.microphone_gain_bits;
+    // Guard the shift in read_task: (sample << 1) >> (16 - bits) is undefined for
+    // bits > 16, and this value is settable over MQTT.
+    _microphone_gain_bits = min<uint8_t>(audio_config.microphone_gain_bits, 16);
     _auto_volume_enabled = audio_config.recording_auto_volume_enabled;
     _smoothing_factor = audio_config.recording_smoothing_factor;
 
@@ -195,8 +197,10 @@ int32_t I2SRecordingDevice::scale_sample(int32_t sample, float& smoothed_peak) {
     const auto abs_sample = abs((float)(sample));
 
     // Update the smoothed peak:
-    // - If the current sample exceeds the current smoothedPeak, update immediately.
-    // - Otherwise, decay the smoothed peak slowly.
+    // - Attack is instant: if the sample exceeds the current peak, jump straight to it.
+    // - Release is a one-pole decay whose per-sample coefficient (_smoothing_factor) sets
+    //   the time constant, ~1/_smoothing_factor samples. It must stay small; a fast release
+    //   modulates the gain at audio rate, which is distortion, not compression (finding Q2).
 
     if (abs_sample > smoothed_peak) {
         smoothed_peak = abs_sample;

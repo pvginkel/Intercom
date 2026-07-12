@@ -215,9 +215,14 @@ void Device::load_state() {
     _state.audio_config.volume_scale_high = nvs_volume_scale_high.get(handle, -8);
     _state.audio_config.enable_audio_processing = nvs_enable_audio_processing.get(handle, true);
     _state.audio_config.audio_buffer_ms = nvs_audio_buffer_ms.get(handle, 200);
-    _state.audio_config.microphone_gain_bits = nvs_microphone_gain_bits.get(handle, 3);
+    // Q1: keep headroom rather than pre-AFE digital gain. The AFE's WebRTC AGC lifts the
+    // level after noise suppression, so hard-clipping loud near-field speech before the AFE
+    // ever sees it (which the AGC then cannot undo) is far less likely at 1 bit than at 3.
+    _state.audio_config.microphone_gain_bits = nvs_microphone_gain_bits.get(handle, 1);
     _state.audio_config.recording_auto_volume_enabled = nvs_recording_auto_volume_enabled.get(handle, false);
-    _state.audio_config.recording_smoothing_factor = nvs_recording_smoothing_factor.get(handle, 0.1);
+    // Q2: per-sample release coefficient for the recording limiter. 0.00042 is a ~150 ms
+    // release at 16 kHz; the old 0.1 released in ~0.6 ms, modulating gain at audio rate.
+    _state.audio_config.recording_smoothing_factor = nvs_recording_smoothing_factor.get(handle, 0.00042f);
     _state.audio_config.playback_auto_volume_enabled = nvs_playback_auto_volume_enabled.get(handle, true);
     _state.audio_config.playback_target_db = nvs_playback_target_db.get(handle, -14);
 

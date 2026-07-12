@@ -29,8 +29,10 @@ flowchart LR
 1. `read_task` (`I2SRecordingDevice.cpp`) blocks on `i2s_channel_read()`, one AFE feed
    chunk at a time. Each raw 32-bit frame is shifted into a 16-bit sample:
    `(sample << 1) >> (16 - microphone_gain_bits)`. With the default
-   `microphone_gain_bits = 3` this keeps the top 19 bits of the 24-bit mic range and
-   clamps to `int16` (see finding Q1 on clipping).
+   `microphone_gain_bits = 1` this keeps the top 17 bits of the 24-bit mic range and
+   clamps to `int16`, so clipping starts around −6 dBFS of the mic's full scale. (It was
+   3 bits / −18 dBFS before finding Q1 was applied; the AFE's AGC lifts the level back up
+   afterwards, though only by up to its 9 dB compression gain.)
 2. An optional per-sample "auto volume" (`scale_sample`) compresses peaks above
    full-scale down into 16 bits. Disabled by default.
 3. The mic samples are interleaved with **reference samples** (what the speaker is
@@ -134,8 +136,8 @@ applied after a restart. Defaults (from `Device::load_state()`):
 | `volume_scale_low/high` | −30 / −8 dB | volume-knob → static gain offset mapping |
 | `enable_audio_processing` | true | AFE (AEC+NS+AGC) on record path |
 | `audio_buffer_ms` | 200 | jitter-buffer lead; mixer ring is 2× this |
-| `microphone_gain_bits` | 3 | extra headroom bits kept above 16 (see Q1) |
+| `microphone_gain_bits` | 1 | extra bits kept above 16 before clamping (see Q1) |
 | `recording_auto_volume_enabled` | false | per-sample peak compressor on mic |
-| `recording_smoothing_factor` | 0.1 | its per-sample decay (see Q2) |
+| `recording_smoothing_factor` | 0.00042 | its per-sample release coefficient, ~150 ms (see Q2) |
 | `playback_auto_volume_enabled` | true | AutoVolume AGC on speaker path |
 | `playback_target_db` | −14 dBFS | AGC target |

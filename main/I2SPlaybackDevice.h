@@ -26,8 +26,14 @@ class I2SPlaybackDevice {
     float _volume_scale_low;
     float _volume_scale_high;
     bool _auto_volume_enabled;
+    uint32_t _underruns{};  // times playback stopped with the mixer dry (since boot)
 
 public:
+    struct AudioStats {
+        AudioMixer::Stats mixer;
+        uint32_t underruns;
+    };
+
     I2SPlaybackDevice(I2SRecordingDevice& recording_device) : _recording_device(recording_device) {}
 
     void begin(const AudioConfiguration& audio_config);
@@ -39,6 +45,7 @@ public:
     bool start();
     bool stop();
     void add_samples(sockaddr_in* source_addr, uint8_t* buffer, size_t buffer_len);
+    AudioStats get_audio_stats();
 
 private:
     void write_task();

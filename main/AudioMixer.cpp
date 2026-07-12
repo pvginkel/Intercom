@@ -29,8 +29,11 @@ void AudioMixer::reset() {
 void AudioMixer::append(sockaddr_in* source_addr, uint8_t* buffer, size_t buffer_len) {
     if (buffer_len < 4) {
         ESP_LOGW(TAG, "Invalid incoming buffer length");
+        _stats.invalid++;
         return;
     }
+
+    _stats.received++;
 
     // If we don't have a write offset for this topic, we need to
     // start buffering.
@@ -51,6 +54,7 @@ void AudioMixer::append(sockaddr_in* source_addr, uint8_t* buffer, size_t buffer
     if (packet_index < write_offset.packet_index) {
         ESP_LOGW(TAG, "Dropping incoming packet; packet index %d, write offset packet index %d", (int)packet_index,
                  (int)write_offset.packet_index);
+        _stats.stale_dropped++;
         return;
     }
 
@@ -60,10 +64,12 @@ void AudioMixer::append(sockaddr_in* source_addr, uint8_t* buffer, size_t buffer
     auto available = _buffer_len - (write_offset.offset - _read_offset);
     if (available <= 0) {
         ESP_LOGW(TAG, "Dropping incoming packet; no buffer available");
+        _stats.overflow_dropped++;
         return;
     }
     if (available < buffer_len) {
         ESP_LOGW(TAG, "Dropping part of incoming sample available %d buffer_len %d", (int)available, (int)buffer_len);
+        _stats.partial_dropped++;
     }
 
     ESP_ERROR_ASSERT(available > 0 && available <= _buffer_len);

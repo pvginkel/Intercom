@@ -115,6 +115,12 @@ void I2SPlaybackDevice::add_samples(sockaddr_in* source_addr, uint8_t* buffer, s
     _buffer.append(source_addr, buffer, buffer_len);
 }
 
+I2SPlaybackDevice::AudioStats I2SPlaybackDevice::get_audio_stats() {
+    auto guard = _lock.take();
+
+    return {_buffer.get_stats(), _underruns};
+}
+
 void I2SPlaybackDevice::write_task() {
     auto task_guard = _task_lock.take();
 
@@ -157,6 +163,8 @@ void I2SPlaybackDevice::write_task() {
             has_data = _buffer.has_data();
             if (has_data) {
                 _buffer.take(_write_buffer, _write_buffer_len);
+            } else {
+                _underruns++;
             }
         }
 

@@ -190,6 +190,17 @@ cJSON* Device::get_state() {
                           _state.audio_config.playback_auto_volume_enabled);
     cJSON_AddNumberToObject(audio_config, "playback_target_db", _state.audio_config.playback_target_db);
 
+    // Cumulative audio pipeline counters (since boot) so the effect of the
+    // streaming fixes can be measured over MQTT rather than guessed by ear.
+    const auto stats = _playback_device.get_audio_stats();
+    const auto audio_stats = cJSON_AddObjectToObject(root, "audio_stats");
+    cJSON_AddNumberToObject(audio_stats, "received", stats.mixer.received);
+    cJSON_AddNumberToObject(audio_stats, "invalid", stats.mixer.invalid);
+    cJSON_AddNumberToObject(audio_stats, "stale_dropped", stats.mixer.stale_dropped);
+    cJSON_AddNumberToObject(audio_stats, "overflow_dropped", stats.mixer.overflow_dropped);
+    cJSON_AddNumberToObject(audio_stats, "partial_dropped", stats.mixer.partial_dropped);
+    cJSON_AddNumberToObject(audio_stats, "underruns", stats.underruns);
+
     return root;
 }
 

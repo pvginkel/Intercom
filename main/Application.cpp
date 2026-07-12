@@ -4,6 +4,7 @@
 
 #include "Messages.h"
 #include "driver/i2c.h"
+#include "esp_wifi.h"
 
 LOG_TAG(Application);
 
@@ -189,6 +190,13 @@ void Application::register_mqtt_callbacks() {
 }
 
 void Application::do_network_available() {
+    // Disable WiFi modem power save. In the default WIFI_PS_MIN_MODEM mode the radio
+    // sleeps between DTIM beacons and the access point buffers downlink packets until the
+    // next beacon, so incoming UDP audio arrives in bursts with gaps that can reach the
+    // whole jitter budget. This is a mains-powered device, so the extra ~50-80 mA of
+    // average current from keeping the receiver on is irrelevant.
+    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
+
     _udp_server.begin();
 
     _device.on_state_changed([this]() { state_changed(); });

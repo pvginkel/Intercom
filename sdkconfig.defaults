@@ -17,9 +17,15 @@ CONFIG_IDF_TARGET="esp32s3"
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 CONFIG_PARTITION_TABLE_CUSTOM=y
 
-# I2S
+# lwIP
+#
+# Enlarge the per-socket UDP receive mailbox from the lwIP default of 6 datagrams.
+# Audio packets arrive every ~15-30 ms, so a brief stall of the udp_server task or an
+# access-point burst can deliver more than 6 at once and lwIP silently drops the excess.
+# (The verbose I2S driver debug log, CONFIG_I2S_ENABLE_DEBUG_LOG, used to live here; it
+# adds work on a timing-sensitive path. Re-enable it locally when debugging the driver.)
 
-CONFIG_I2S_ENABLE_DEBUG_LOG=y
+CONFIG_LWIP_UDP_RECVMBOX_SIZE=32
 
 # SPIRAM
 
@@ -30,9 +36,12 @@ CONFIG_SPIRAM_SPEED_80M=y
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 
 # CPU speed and power management
+#
+# Run the CPU at a fixed 240 MHz. Dynamic frequency scaling (CONFIG_PM_ENABLE +
+# CONFIG_PM_DFS_INIT_AUTO) is intentionally left off: this is a mains-powered device, and
+# DFS transitions stall both cores and shift interrupt latency, which surfaces as
+# intermittent glitches under the real-time AEC/NS workload on core 1.
 
-CONFIG_PM_ENABLE=y
-CONFIG_PM_DFS_INIT_AUTO=y
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
 
 # MQTT

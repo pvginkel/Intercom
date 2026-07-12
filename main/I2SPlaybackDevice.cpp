@@ -19,6 +19,13 @@ void I2SPlaybackDevice::begin(const AudioConfiguration& audio_config) {
     _auto_volume.set_enabled(audio_config.playback_auto_volume_enabled);
 
     i2s_chan_config_t chan_config = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
+    // Shrink the playback DMA ring from the default 6 x 240 frames (~90 ms) to 3 x 320
+    // (~60 ms) to reclaim mouth-to-ear latency (L6). 320 frames is exactly one 20 ms write
+    // chunk, and 3 descriptors leave ample scheduling slack for write_task. The mixer's
+    // jitter lead is untouched: the ring is still preloaded full with silence at start, so
+    // this trades DMA slack for latency rather than spending the jitter margin.
+    chan_config.dma_desc_num = 3;
+    chan_config.dma_frame_num = 320;
     ESP_ERROR_CHECK(i2s_new_channel(&chan_config, &_chan, NULL));
 
     i2s_std_config_t tx_std_cfg = {

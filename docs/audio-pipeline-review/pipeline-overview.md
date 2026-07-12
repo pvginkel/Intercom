@@ -113,12 +113,17 @@ flowchart LR
 | Sender: AFE chunk aggregation | 15–35 ms |
 | Network (LAN) | 1–5 ms |
 | Jitter-buffer lead (`audio_buffer_ms`) | 200 ms |
-| DMA silence preload (6 desc × 240 frames) | ~90 ms |
+| DMA silence preload (3 desc × 320 frames) | ~60 ms |
 | Playback chunk | 20 ms |
-| **Total mouth-to-ear** | **~330–350 ms** |
+| **Total mouth-to-ear** | **~300–320 ms** |
 
 Acceptable for announcements/door-intercom use; on the high side for a two-way
-conversation. See finding L6 for where it can be reclaimed.
+conversation. The DMA ring was shrunk from 6×240 (~90 ms) to 3×320 (~60 ms) per
+finding L6, reclaiming ~30 ms without touching the 200 ms jitter lead (the ring is
+still preloaded full with silence, so this spends DMA scheduling slack, not jitter
+margin). The remaining lever is `audio_buffer_ms` itself: dropping it toward ~100 ms
+would roughly halve the total, defensible once H1/H2 are confirmed on-device, and is
+left at 200 ms for now.
 
 ## Tasks and cores
 

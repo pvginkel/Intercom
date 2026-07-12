@@ -12,6 +12,9 @@ void I2SPlaybackDevice::begin(const AudioConfiguration& audio_config) {
 
     _buffer.initialize(audio_config.audio_buffer_ms);
 
+    // Bridge a dry mixer with silence for twice the jitter lead before giving up on it.
+    _underrun_grace_us = ESP_TIMER_MS((int64_t)2 * audio_config.audio_buffer_ms);
+
     _auto_volume.set_target_db(audio_config.playback_target_db);
     _auto_volume.set_enabled(audio_config.playback_auto_volume_enabled);
 
@@ -158,6 +161,15 @@ void I2SPlaybackDevice::write_task() {
     // not in the volume setters, so turning the knob mid-stream no longer clicks).
     _auto_volume.reset();
 
+    // A dry mixer no longer tears playback down. We keep the channel enabled and play
+    // silence for a grace period, so a momentary gap costs only the silence it actually
+    // needed instead of a full stop/restart (DMA silence re-preload, AEC reference
+    // resync, MQTT state churn and a click). Only a dry spell that outlasts the grace
+    // means the stream really ended.
+
+    // Negative means "not currently dry"; 0 is a legal esp_timer_get_time() value.
+    int64_t dry_since_us = -1;
+
     while (_playing) {
         bool has_data;
 
@@ -166,17 +178,32 @@ void I2SPlaybackDevice::write_task() {
 
             has_data = _buffer.has_data();
             if (has_data) {
+                if (dry_since_us >= 0) {
+                    // Data returned within the grace period, so that dry spell was a real
+                    // mid-stream underrun rather than the stream ending.
+                    _underruns++;
+                }
+
                 _buffer.take(_write_buffer, _write_buffer_len);
-            } else {
-                _underruns++;
             }
         }
 
-        if (!has_data) {
-            ESP_LOGI(TAG, "Buffer exhausted");
+        if (has_data) {
+            dry_since_us = -1;
+        } else {
+            const auto now = esp_timer_get_time();
 
-            _buffer_exhausted.call();
-            break;
+            if (dry_since_us < 0) {
+                dry_since_us = now;
+            } else if (now - dry_since_us >= _underrun_grace_us) {
+                ESP_LOGI(TAG, "Buffer exhausted");
+
+                _buffer_exhausted.call();
+                break;
+            }
+
+            // Keep the channel fed while we wait for the stream to resume.
+            memset(_write_buffer, 0, _write_buffer_len);
         }
 
         _auto_volume.process_block((int16_t*)_write_buffer, _write_buffer_len / sizeof(int16_t));

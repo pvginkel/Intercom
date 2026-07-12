@@ -93,8 +93,12 @@ flowchart LR
    limiter at −0.1 dBFS. The processed chunk is also fed to the recording device as the
    AEC reference.
 6. When the mixer runs dry (every source's write offset has fallen behind the read
-   offset) playback stops entirely; the next packet restarts it from scratch, including
-   the DMA silence preload and the 200 ms jitter lead (finding H3).
+   offset) playback no longer tears down immediately: the I2S channel stays enabled and
+   plays silence for a grace period of 2 × `audio_buffer_ms` (400 ms by default). If data
+   returns within it the stream simply resumes — no channel restart, no DMA silence
+   re-preload, no AEC reference resync, no click — and the dry spell is counted as an
+   underrun. Only a dry spell that outlasts the grace stops playback, and the next packet
+   then restarts it from scratch (finding H3 applied).
 
 ## Latency budget (defaults)
 

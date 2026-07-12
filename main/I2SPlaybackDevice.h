@@ -25,7 +25,11 @@ class I2SPlaybackDevice {
     size_t _write_buffer_len;
     float _volume_scale_low;
     float _volume_scale_high;
-    uint32_t _underruns{};  // times playback stopped with the mixer dry (since boot)
+    // Mid-stream dry spells that recovered within the grace period (since boot). A dry
+    // spell that outlasts the grace is the stream ending, and is deliberately not counted.
+    uint32_t _underruns{};
+    // How long to bridge a dry mixer with silence before declaring the stream over.
+    int64_t _underrun_grace_us{};
 
 public:
     struct AudioStats {

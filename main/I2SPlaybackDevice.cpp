@@ -9,11 +9,11 @@ LOG_TAG(I2SPlaybackDevice);
 void I2SPlaybackDevice::begin(const AudioConfiguration& audio_config) {
     _volume_scale_low = audio_config.volume_scale_low;
     _volume_scale_high = audio_config.volume_scale_high;
-    _auto_volume_enabled = audio_config.playback_auto_volume_enabled;
 
     _buffer.initialize(audio_config.audio_buffer_ms);
 
     _auto_volume.set_target_db(audio_config.playback_target_db);
+    _auto_volume.set_enabled(audio_config.playback_auto_volume_enabled);
 
     i2s_chan_config_t chan_config = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
     ESP_ERROR_CHECK(i2s_new_channel(&chan_config, &_chan, NULL));
@@ -154,6 +154,10 @@ void I2SPlaybackDevice::write_task() {
 
     auto playback_time = esp_timer_get_time() + SAMPLES_TO_US(preloaded_samples);
 
+    // Start the automatic-volume ramp fresh for this stream (reset lives here now,
+    // not in the volume setters, so turning the knob mid-stream no longer clicks).
+    _auto_volume.reset();
+
     while (_playing) {
         bool has_data;
 
@@ -175,9 +179,7 @@ void I2SPlaybackDevice::write_task() {
             break;
         }
 
-        if (_auto_volume_enabled) {
-            _auto_volume.process_block((int16_t*)_write_buffer, _write_buffer_len / sizeof(int16_t));
-        }
+        _auto_volume.process_block((int16_t*)_write_buffer, _write_buffer_len / sizeof(int16_t));
 
         _recording_device.feed_reference_samples(playback_time, _write_buffer, _write_buffer_len);
         playback_time += SAMPLES_TO_US(_write_buffer_len / sizeof(int16_t));

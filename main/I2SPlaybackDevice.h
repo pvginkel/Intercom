@@ -25,7 +25,6 @@ class I2SPlaybackDevice {
     size_t _write_buffer_len;
     float _volume_scale_low;
     float _volume_scale_high;
-    bool _auto_volume_enabled;
     uint32_t _underruns{};  // times playback stopped with the mixer dry (since boot)
 
 public:

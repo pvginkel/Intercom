@@ -5,18 +5,11 @@
 
 # Pin assignment
 
-PB = purple = 33
-LR = orange = 18
-LG = orange = 17
+Pin numbers differ per hardware version and are defined authoritatively in
+[`main/board_config.h`](main/board_config.h) (selected by the `HARDWARE_VERSION`
+compile definition). Refer to that file rather than duplicating the numbers here;
+the wire colours are:
 
-Speaker
-
-LRC = green = 13
-BCLK = blue = 14
-SDI = yellow = 15
-
-Microphone
-
-WS = green = 35
-SCK = blue = 36
-SDO = yellow = 37
+- PB = purple, LR = orange, LG = orange
+- Speaker: LRC = green, BCLK = blue, SDI = yellow
+- Microphone: WS = green, SCK = blue, SDO = yellow

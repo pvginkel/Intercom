@@ -115,6 +115,6 @@ void AutoVolume::process_block(int16_t *buffer, size_t samples) {
         if (wet < -_limiter_linear)
             wet = -_limiter_linear;
 
-        buffer[i] = (int16_t)(wet * INT16_MAX);
+        buffer[i] = (int16_t)lrintf(wet * INT16_MAX);
     }
 }

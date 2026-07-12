@@ -196,9 +196,12 @@ cJSON* Device::get_state() {
     const auto audio_stats = cJSON_AddObjectToObject(root, "audio_stats");
     cJSON_AddNumberToObject(audio_stats, "received", stats.mixer.received);
     cJSON_AddNumberToObject(audio_stats, "invalid", stats.mixer.invalid);
-    cJSON_AddNumberToObject(audio_stats, "stale_dropped", stats.mixer.stale_dropped);
+    cJSON_AddNumberToObject(audio_stats, "lost", stats.mixer.lost);
+    cJSON_AddNumberToObject(audio_stats, "reordered", stats.mixer.reordered);
+    cJSON_AddNumberToObject(audio_stats, "duplicate", stats.mixer.duplicate);
+    cJSON_AddNumberToObject(audio_stats, "late_dropped", stats.mixer.late_dropped);
     cJSON_AddNumberToObject(audio_stats, "overflow_dropped", stats.mixer.overflow_dropped);
-    cJSON_AddNumberToObject(audio_stats, "partial_dropped", stats.mixer.partial_dropped);
+    cJSON_AddNumberToObject(audio_stats, "restarts", stats.mixer.restarts);
     cJSON_AddNumberToObject(audio_stats, "underruns", stats.underruns);
 
     return root;

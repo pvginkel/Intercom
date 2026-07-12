@@ -81,9 +81,15 @@ flowchart LR
    Each source (IP:port) gets its own write offset. A **new** source starts writing
    `audio_buffer_ms` (200 ms) ahead of the read position — this lead is the jitter buffer.
    Multiple simultaneous sources are summed with clamping ("party line" mixing).
-3. The 4-byte packet counter is only used to drop stale/duplicate packets
-   (`index < last seen`). Packets are otherwise appended back-to-back at the source's
-   write offset — sequence gaps are *not* reconstructed (finding H2).
+3. Packets are placed on the source's timeline **by sequence number**, not appended back
+   to back (finding H2 applied). A lost packet therefore leaves a silence gap of exactly
+   its own duration — the ring is kept zeroed, so that is gap concealment for free —
+   instead of pulling the rest of the stream earlier and permanently eroding the jitter
+   margin. A reordered packet still lands in its correct slot provided that slot hasn't
+   been played yet; duplicates are rejected by a small sliding window of already-placed
+   indices; a packet whose slot has already been played is dropped as late. A backwards
+   index jump larger than the reorder window means the source restarted its counter, and
+   re-anchors the stream instead of muting it until the old entry drains (finding L1).
 4. `write_task` preloads the I2S DMA buffers with silence (~90 ms at defaults), enables
    the channel, then pulls 20 ms chunks (`CONFIG_DEVICE_AUDIO_CHUNK_MS`) from the mixer,
    paced by the blocking `i2s_channel_write()`.

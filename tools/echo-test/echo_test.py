@@ -67,6 +67,9 @@ def run(args):
     use_dump = "dump" in commands and not args.no_dump
     if not use_dump:
         print("No dump: the analysis has the mic stream only", flush=True)
+    if (args.afe or args.fresh) and "afe" not in commands:
+        sys.exit("The firmware's console has no afe command")
+    afe_settings, fresh = configure_afe(console, args.afe, args.fresh) if "afe" in commands else (None, False)
 
     mic_rx = capture.Receiver(capture.bind_udp(args.mic_port), "mic")
     dump_rx = capture.Receiver(capture.bind_udp(args.dump_port), "dump") if use_dump else None
@@ -78,6 +81,11 @@ def run(args):
         "dump_target": dump_target if use_dump else None,
         "rate": farend.RATE,
         "segments": segments,
+        "commands": sorted(commands),
+        "afe": afe_settings,
+        "afe_changes": args.afe,
+        # Whether the AFE was recreated just before the run, by a change or by `afe reset`.
+        "fresh": fresh,
         "warnings": [],
     }
 
@@ -86,6 +94,7 @@ def run(args):
 
     done = []
     try:
+        meta["heap_before"] = console.heap()
         meta["state_before"] = console.state()
         if meta["state_before"].get("recording"):
             meta["warnings"].append("the device was recording before the run")
@@ -127,10 +136,51 @@ def run(args):
         dump, dump_stats = capture.reassemble_dump(dump_rx.datagrams)
         dump_stats["senders"] = dict(dump_rx.senders)
         meta["capture"]["dump"] = dump_stats
+    try:
+        meta["heap_after"] = console.heap()
+    except ConsoleError as error:
+        meta["warnings"].append(f"heap after: {error}")
     meta["console"] = console.transcript
     analysis.write_run(run_dir, pcm, dump, stream, meta)
     print(f"Saved {run_dir}", flush=True)
     analyze_dir(run_dir)
+
+
+# The afe settings that change the gain before the AFE and do not recreate it.
+NO_RECREATE = {"mic_gain_bits"}
+
+
+def configure_afe(console, changes, fresh):
+    """Applies `afe <key> <value>` for each KEY=VALUE, in order, and answers the settings `afe` then lists.
+
+    Each change but mic_gain_bits recreates the AFE, with a fresh echo canceller. With `fresh`, a run
+    whose changes recreated nothing gets an `afe reset`, so every fresh run starts unconverged.
+    """
+    recreated = False
+    for change in changes:
+        key, _, value = change.partition("=")
+        console.run(f"afe {key} {value}")
+        recreated |= key not in NO_RECREATE
+    if fresh and not recreated:
+        console.run("afe reset")
+        recreated = True
+    settings = {}
+    for text in console.run("afe"):
+        key, _, value = text.partition(" ")
+        if key and value:
+            settings[key] = value.strip()
+    for change in changes:
+        key, _, value = change.partition("=")
+        have = settings.get(key)
+        same = have == value
+        try:
+            same |= have is not None and float(have) == float(value)
+        except ValueError:
+            pass
+        if not same:
+            raise ConsoleError(f"afe {key} {value} did not take: afe lists {key} {have}")
+    print("AFE: " + ", ".join(f"{k} {v}" for k, v in settings.items()), flush=True)
+    return settings, recreated
 
 
 def teardown(console, done, meta, mic_target):
@@ -185,6 +235,19 @@ def main():
     p.add_argument("--mic-port", type=int, default=MIC_PORT)
     p.add_argument("--dump-port", type=int, default=DUMP_PORT)
     p.add_argument("--no-dump", action="store_true", help="leave the AFE dump off")
+    p.add_argument(
+        "--afe",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="an afe setting to apply before the run, such as type=fd or mic_gain_bits=2; repeatable, in order. "
+        "It lasts until the device's next boot",
+    )
+    p.add_argument(
+        "--fresh",
+        action="store_true",
+        help="start with a fresh echo canceller: `afe reset`, unless an --afe change recreated the AFE already",
+    )
     p.add_argument("--out", default=str(RUNS_ROOT), help=f"where run directories go ({RUNS_ROOT})")
 
     p = sub.add_parser("analyze", help="analyse a run directory again")
@@ -193,6 +256,7 @@ def main():
     p = sub.add_parser("compare", help="one table, a column per run")
     p.add_argument("dirs", nargs="+")
     p.add_argument("--reanalyze", action="store_true", help="analyse each again rather than read analysis.json")
+    p.add_argument("--only", action="append", metavar="GLOB", help="only the rows whose key matches; repeatable")
 
     sub.add_parser("selftest", help="check the capture and the analysis against a synthetic run")
 
@@ -208,7 +272,7 @@ def main():
         analyze_dir(args.dir)
     elif args.command == "compare":
         results = [analysis.analyze(d) if args.reanalyze else load_result(d) for d in args.dirs]
-        print(analysis.table(results))
+        print(analysis.table(results, args.only))
     elif args.command == "selftest":
         import synth
 

@@ -20,6 +20,7 @@ AFE output. Each is a cross-correlation over the whole run. Without the dump, th
 the far-end signal, or, when its residual echo is too faint to correlate, the send and arrival times.
 """
 
+import fnmatch
 import json
 import math
 from pathlib import Path
@@ -211,6 +212,19 @@ def analyze(run_dir):
         if dump_out is not None and len(dump_out):
             lag_o, ratio_o, corr_o = xcorr(dump_out, mic, -RATE, RATE)
             alignment["mic_to_afe_output"] = {"lag": lag_o, "peak_ratio": ratio_o, "correlation": corr_o}
+            dump_stats = (meta.get("capture") or {}).get("dump") or {}
+            if "afe" in meta.get("commands", []) and "afe_input" in dump_stats and "afe_output" in dump_stats:
+                # Since the afe command (stage 2), an output frame carries the index of the input frame it
+                # was fetched for. The AFE's own latency is not in it: on the bench the output's content
+                # trails that index by 96 ms in VC mode (the onset shows it as the correlation does), so
+                # the correlation lines them up while it is trusted, and the index only when it is not.
+                index_lag = dump_stats["afe_input"]["first_frame"] - dump_stats["afe_output"]["first_frame"]
+                alignment["mic_to_afe_output"]["index_lag"] = index_lag
+                if ratio_o < MIN_OUT_PEAK_RATIO and corr_o < MIN_OUT_CORRELATION:
+                    lag_o = index_lag
+                    ratio_o = corr_o = math.inf
+                    notes.append("AFE output aligned by frame index: its correlation with the mic is too weak")
+                    alignment["mic_to_afe_output"]["lag"] = lag_o
             # The output is the residual and the suppressed noise, so its peak stands lower than the
             # others'; a normalised correlation of 0.2 is still unmistakable.
             if ratio_o < MIN_OUT_PEAK_RATIO and corr_o < MIN_OUT_CORRELATION:
@@ -352,6 +366,12 @@ def analyze(run_dir):
         floor[s["name"]] = {name: level(name, start, s["end"]) for name in ("mic", "out", "stream")}
     result["noise_floor"] = floor
 
+    after = [v["out"] for k, v in floor.items() if k != "lead" and v.get("out") is not None]
+    result["out_floor_after_speech_dbfs"] = db(float(np.mean([10 ** (x / 10) for x in after]))) if after else None
+    result["out_level_dbfs"] = level("out", 0, segments[-1]["end"])
+    result["afe"] = meta.get("afe")
+    result["fresh"] = meta.get("fresh")
+    result["heap_after"] = (meta.get("heap_after") or {}).get("internal_free")
     result["counters"] = counter_deltas(meta.get("state_before"), meta.get("state_after"))
     result["capture"] = meta.get("capture", {})
     return result
@@ -412,7 +432,17 @@ def rows(result):
     def add(key, label, value, fmt="{:.1f}"):
         r.append((key, label, value, fmt))
 
+    afe = result.get("afe") or {}
+    if afe:
+        add("afe", "AFE settings", afe_summary(afe), "{}")
+        add("fresh", "fresh canceller", "yes" if result.get("fresh") else "no", "{}")
     add("has_dump", "AFE dump", "yes" if result.get("has_dump") else "no", "{}")
+    try:
+        bits = int(afe.get("mic_gain_bits", 3))
+    except ValueError:
+        bits = 3
+    # Each bit less before the AFE is 6 dB lower, for the near-end talker as for the echo.
+    to_bits_3 = 20 * math.log10(2) * (3 - bits)
     if result.get("has_dump"):
         ir = result["alignment"].get("impulse_response", {}).get("tail_db", {})
         add("delay_ms", "ref->mic delay, impulse response (ms)", result.get("delay_ms"), "{:.2f}")
@@ -435,8 +465,11 @@ def rows(result):
     stream_is_out = stream_alignment.get("correlation", 0) > 0.999
     if stream_is_out:
         add("stream_is_out", "5101 stream = AFE out (correlation)", stream_alignment["correlation"], "{:.4f}")
+    add("out_level", "AFE out level, whole signal (dBFS)", result.get("out_level_dbfs"))
     for key, entry in result.get("residual", {}).items():
         add(f"residual/{key}/out", f"residual {key}, AFE out (dBFS)", entry.get("out_dbfs"))
+        if bits != 3 and entry.get("out_dbfs") is not None:
+            add(f"residual/{key}/bits3", f"  referred to mic_gain_bits 3 (dBFS)", entry["out_dbfs"] + to_bits_3)
         add(f"residual/{key}/median", f"  median 32 ms frame (dBFS)", entry.get("out_median_dbfs"))
         add(f"residual/{key}/peak", f"  loudest 100 ms (dBFS)", entry.get("out_peak_dbfs"))
         if not stream_is_out:
@@ -450,9 +483,17 @@ def rows(result):
         add("sweep/worst_erle", "  its ERLE (dB)", worst["erle_db"])
         add("sweep/max_coupling_hz", "sweep: band of the highest coupling (Hz)", loudest["hz"], "{:d}")
         add("sweep/max_coupling", "  its coupling (dB)", loudest["coupling_db"])
+        for band in bands:
+            if band["hz"] == 250:
+                add("sweep/250/out", "sweep 250 Hz band, AFE out (dBFS)", band["out_dbfs"])
+                add("sweep/250/coupling", "  coupling (dB)", band["coupling_db"])
+                add("sweep/250/erle", "  ERLE (dB)", band["erle_db"])
     for name, entry in result.get("noise_floor", {}).items():
         for source in ("mic", "out") if stream_is_out else ("mic", "out", "stream"):
             add(f"floor/{name}/{source}", f"noise floor {name}, {source} (dBFS)", entry.get(source))
+    add("floor/after_speech/out", "noise floor after speech, out (dBFS)", result.get("out_floor_after_speech_dbfs"))
+    if result.get("heap_after") is not None:
+        add("heap_after", "internal heap free after (bytes)", result["heap_after"], "{:d}")
     for key, entry in result.get("capture", {}).items():
         if key == "stream":
             add("capture/stream/missing", "5101 packets missing", entry.get("missing"), "{:d}")
@@ -469,6 +510,19 @@ def rows(result):
     return r
 
 
+def afe_summary(afe):
+    """The AFE's settings in one cell, such as vc/aggr/f4 ns agc9/-3 lin1 bits3."""
+    parts = [f"{afe.get('type', '?')}/{afe.get('nlp', '?')}/f{afe.get('filter', '?')}"]
+    parts.append("ns" if afe.get("ns") == "on" else "no-ns")
+    agc = f"agc{afe.get('agc_gain', '?')}/-{afe.get('agc_target', '?')}" if afe.get("agc") == "on" else "no-agc"
+    parts.append(agc)
+    linear = afe.get("linear_gain", "1")
+    if linear not in ("1", "1.00", "1.0"):
+        parts.append(f"lin{linear}")
+    parts.append(f"bits{afe.get('mic_gain_bits', '?')}")
+    return " ".join(parts)
+
+
 def format_value(value, fmt):
     if value is None or (isinstance(value, float) and math.isnan(value)):
         return "-"
@@ -478,21 +532,25 @@ def format_value(value, fmt):
         return str(value)
 
 
-def table(results):
-    """One table, a column per result."""
+def table(results, only=None):
+    """One table, a column per result; with `only`, the rows whose key matches one of its globs."""
     columns = [{key: (label, format_value(value, fmt)) for key, label, value, fmt in rows(r)} for r in results]
+    # The union of the rows, each new one placed after the row it follows in its own result.
     order = []
     for r in results:
+        previous = None
         for key, *_ in rows(r):
-            if key not in order:
-                order.append(key)
+            if not only or any(fnmatch.fnmatch(key, glob) for glob in only):
+                if key not in order:
+                    order.insert(order.index(previous) + 1 if previous in order else len(order), key)
+                previous = key
     labels = {}
     for column in columns:
         for key, (label, _) in column.items():
             labels.setdefault(key, label)
     headers = [r.get("label") or r["run"] for r in results]
     width = max(len(labels[k]) for k in order) + 2
-    widths = [max(10, len(h)) + 2 for h in headers]
+    widths = [max([10, len(h)] + [len(cell) for _, cell in column.values()]) + 2 for h, column in zip(headers, columns)]
     lines = ["".ljust(width) + "".join(h.rjust(w) for h, w in zip(headers, widths))]
     for key in order:
         cells = [column.get(key, (None, ""))[1] for column in columns]

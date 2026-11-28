@@ -81,6 +81,15 @@ class Console:
                 names.add(match.group(1))
         return names
 
+    def heap(self):
+        """Internal RAM's free, minimum-ever-free and largest block, in bytes."""
+        for text in self.run("heap"):
+            match = re.match(r"^internal\s+free\s+(\d+)\s+min free\s+(\d+)\s+largest block\s+(\d+)", text)
+            if match:
+                free, min_free, largest = (int(g) for g in match.groups())
+                return {"internal_free": free, "internal_min_free": min_free, "internal_largest": largest}
+        raise ConsoleError("heap: no internal line in the reply")
+
     def state(self):
         for text in self.run("state"):
             if text.startswith("{"):

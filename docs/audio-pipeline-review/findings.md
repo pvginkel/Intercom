@@ -13,6 +13,8 @@ repository (see `main/idf_component.yml`).
 
 ## H1 — WiFi modem power save is never disabled
 
+**Status, 2026-11-28:** closed. The README's Status says how.
+
 **Where:** `esp-libs/esp-network-support/src/NetworkConnection.cpp` (no
 `esp_wifi_set_ps()` call anywhere in the app or shared libs).
 
@@ -37,6 +39,8 @@ Costs ~50–80 mA extra average current — irrelevant for a mains-powered inter
 should be safe, but verify on a v1 unit.
 
 ## H2 — Packet loss permanently erodes the jitter buffer (append-only mixer)
+
+**Status, 2026-11-28:** closed. The README's Status says how.
 
 **Where:** `main/AudioMixer.cpp:29-95` (`append`).
 
@@ -67,6 +71,8 @@ stale window) as a new stream and re-anchor. This also subsumes finding L5.
 
 ## H3 — An underrun stops playback entirely and magnifies a late packet into a ~300 ms gap
 
+**Status, 2026-11-28:** closed. The README's Status says how.
+
 **Where:** `main/I2SPlaybackDevice.cpp:151-184` (`write_task` loop),
 `main/Device.cpp:35` (`on_buffer_exhausted` → `stop()`), `main/AudioMixer.cpp:134`.
 
@@ -88,6 +94,8 @@ With H1 + H2 fixed, underruns should become rare; this makes the remaining ones 
 
 ## H4 — Dynamic frequency scaling is enabled on a real-time audio device
 
+**Status, 2026-11-28:** closed. The README's Status says how.
+
 **Where:** `sdkconfig.defaults:34-36` (`CONFIG_PM_ENABLE=y`, `CONFIG_PM_DFS_INIT_AUTO=y`).
 
 With PM enabled the CPUs scale between max and min frequency based on load. The I2S
@@ -104,6 +112,8 @@ the wrong moment shows up as exactly this kind of intermittent glitch.
    recording/playback.
 
 ## H5 — Default lwIP UDP mailbox is 6 packets; post-sleep bursts overflow it
+
+**Status, 2026-11-28:** closed. The README's Status says how.
 
 **Where:** not set in `sdkconfig.defaults`; lwIP default `CONFIG_LWIP_UDP_RECVMBOX_SIZE=6`.
 
@@ -125,6 +135,8 @@ change: its only job is to drain the socket into the mixer.
 ---
 
 ## Q1 — Mic path hard-clips the top ~18 dB before the AFE ever sees it
+
+**Status, 2026-11-28:** open.
 
 **Where:** `main/I2SRecordingDevice.cpp:356-358`.
 
@@ -149,6 +161,8 @@ it, and clipped echo makes the AEC's job harder.
 
 ## Q2 — Recording auto-volume releases in ~0.6 ms → audible distortion when enabled
 
+**Status, 2026-11-28:** open.
+
 **Where:** `main/I2SRecordingDevice.cpp:190-215` (`scale_sample`),
 default `recording_smoothing_factor = 0.1`.
 
@@ -164,6 +178,8 @@ derive the factor.
 
 ## Q3 — Volume control does nothing when playback auto-volume is disabled
 
+**Status, 2026-11-28:** closed. The README's Status says how.
+
 **Where:** `main/I2SPlaybackDevice.cpp:170-172` and `46-54`.
 
 `set_volume()` only feeds `AutoVolume::set_offset_db()`, and `process_block()` is the
@@ -176,6 +192,8 @@ for exactly the kind of config experimentation the MQTT interface invites.
 auto-volume is off), or always call `process_block` with the AGC stage bypassed.
 
 ## Q4 — AutoVolume gain steps once per 20 ms block → zipper artifacts on transients
+
+**Status, 2026-11-28:** closed. The README's Status says how.
 
 **Where:** `main/AutoVolume.cpp:96-119`.
 
@@ -194,6 +212,8 @@ detection with intra-block ramping is a standard, well-behaved AGC shape.
 
 ## Q5 — Every volume change resets the AGC and clears the delay line → click + loudness jump
 
+**Status, 2026-11-28:** closed. The README's Status says how.
+
 **Where:** `main/AutoVolume.h:44-52` (`set_target_db`/`set_offset_db` both call `reset()`),
 `main/I2SPlaybackDevice.cpp:46-54`.
 
@@ -204,6 +224,8 @@ loudness pump). Neither state depends on the offset, so there is nothing to rese
 **Fix:** just assign the new offset; reserve `reset()` for stream start.
 
 ## Q6 — Mixer keeps the tail of a partially-fitting packet instead of the head
+
+**Status, 2026-11-28:** closed. The README's Status says how.
 
 **Where:** `main/AudioMixer.cpp:70-80`.
 
@@ -224,6 +246,8 @@ express — make it signed or compare `== 0`.
 
 ## L1 — Restarting a recording session can mute its first ~200 ms at the receiver
 
+**Status, 2026-11-28:** open.
+
 **Where:** `main/Device.cpp:120-129` (`_next_packet_index = 0` on start),
 `main/AudioMixer.cpp:50-55`.
 
@@ -236,6 +260,8 @@ the H2 rework.
 
 ## L2 — `CONFIG_I2S_ENABLE_DEBUG_LOG=y` is in production defaults
 
+**Status, 2026-11-28:** closed. The README's Status says how.
+
 **Where:** `sdkconfig.defaults:22`.
 
 This turns on verbose debug logging inside the I2S driver. Log output goes through the
@@ -243,6 +269,8 @@ console (and your MQTT-routed logger) and adds work on timing-sensitive paths. R
 re-enable locally when debugging the driver.
 
 ## L3 — The AFE-input dump feature doesn't compile
+
+**Status, 2026-11-28:** open.
 
 **Where:** `main/I2SRecordingDevice.cpp:377-379`.
 
@@ -256,12 +284,16 @@ the names — this dump is exactly the tool you'll want when tuning the AEC (fin
 
 ## L4 — `I2SRecordingDevice::start()` always returns true
 
+**Status, 2026-11-28:** open.
+
 **Where:** `main/I2SRecordingDevice.cpp:248`.
 
 `return true;` should be `return result;` (as `stop()` does). Callers currently ignore
 the value, so it's latent.
 
 ## L5 — AFE config asserts on library defaults instead of setting them
+
+**Status, 2026-11-28:** open.
 
 **Where:** `main/I2SRecordingDevice.cpp:98-156`.
 
@@ -271,6 +303,8 @@ default into either a debug-only abort or a silent behavior change. Assign the v
 require explicitly; delete the asserts.
 
 ## L6 — ~90 ms of fixed latency from the full DMA silence preload
+
+**Status, 2026-11-28:** open.
 
 **Where:** `main/I2SPlaybackDevice.cpp:127-140`.
 
@@ -285,6 +319,8 @@ drops from ~330 ms to ~180 ms.
 
 ## L7 — Float→int16 conversion truncates instead of rounding
 
+**Status, 2026-11-28:** closed for the speaker, open for the record path.
+
 **Where:** `main/AutoVolume.cpp:118`.
 
 `(int16_t)(wet * INT16_MAX)` truncates toward zero — a tiny crossover nonlinearity around
@@ -293,6 +329,8 @@ scaling by `INT16_MAX` is the safe convention, so only the rounding needs changi
 Same nit applies to the divide-by-`INT16_MAX` normalization being asymmetric — harmless.
 
 ## L8 — README pin table is stale
+
+**Status, 2026-11-28:** open.
 
 **Where:** `README.md` vs `main/board_config.h`.
 

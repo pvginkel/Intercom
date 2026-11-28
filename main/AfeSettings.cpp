@@ -10,19 +10,16 @@ static constexpr int NLP_LEVEL_COUNT = sizeof(NLP_LEVELS) / sizeof(NLP_LEVELS[0]
 static_assert(AEC_NLP_LEVEL_NORMAL == 0 && AEC_NLP_LEVEL_AGGR == 1 && AEC_NLP_LEVEL_VERYAGGR == 2,
               "NLP_LEVELS is indexed by aec_nlp_level_t");
 
-AfeSettings AfeSettings::from_vc_defaults(const afe_config_t& config) {
-    return {
-        .type = AFE_TYPE_VC,
-        .nlp_level = config.aec_nlp_level,
-        .filter_length = config.aec_filter_length,
-        .ns = config.ns_init,
-        // The firmware has always turned it on.
-        .agc = true,
-        .agc_gain_db = config.agc_compression_gain_db,
-        .agc_target_dbfs = config.agc_target_level_dbfs,
-        .linear_gain = config.afe_linear_gain,
-    };
-}
+const AfeSettings AfeSettings::DEFAULTS = {
+    .type = AFE_TYPE_FD,
+    .nlp_level = AEC_NLP_LEVEL_AGGR,
+    .filter_length = 4,
+    .ns = true,
+    .agc = true,
+    .agc_gain_db = 9,
+    .agc_target_dbfs = 3,
+    .linear_gain = 1.0f,
+};
 
 void AfeSettings::apply(afe_config_t& config) const {
     config.aec_mode = type == AFE_TYPE_FD ? AEC_MODE_FD_HIGH_PERF : AEC_MODE_VOIP_HIGH_PERF;

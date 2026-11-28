@@ -20,8 +20,11 @@ struct AfeSettings {
     int agc_target_dbfs;
     float linear_gain;
 
-    // The defaults: esp-sr's for AFE_TYPE_VC, with what the firmware has always changed.
-    static AfeSettings from_vc_defaults(const afe_config_t& config);
+    // The firmware's settings, which each boot creates the AFE with: FD with the NLP at aggr and a
+    // filter of 4, which the bench's A/B chose over VC (docs/audio-quality-plan.md, W3), and WebRTC NS
+    // and AGC with VC's gain and target. FD's own defaults turn NS and AGC off, so they are set here, as
+    // the console's `afe type fd` set them in the A/B.
+    static const AfeSettings DEFAULTS;
 
     // Changes the AFE configuration that afe_config_init() made for `type` to these settings.
     void apply(afe_config_t& config) const;

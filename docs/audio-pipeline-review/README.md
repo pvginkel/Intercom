@@ -20,6 +20,9 @@ file and line references are to `4b77e9c`. `I2SPlaybackDevice`, `AudioMixer`,
 
 Of the recommended order of work, R0 to R5 are done. R6 and R7 are open.
 
+[../audio-quality-plan.md](../audio-quality-plan.md) is the plan from here on: it takes up R6, R7 and the
+Open findings below, and the work for the echo and microphone symptoms.
+
 ### Closed
 
 - H1: `AudioPlayer::listen()` turns Wi-Fi modem power save off.

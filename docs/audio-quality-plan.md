@@ -1,0 +1,152 @@
+# Audio quality plan
+
+Written 2026-11-28 from a fresh review of the firmware, esp-audio-support, esp-sr 2.4.6 and
+IntercomServer. It replaces the "Recommended order of work" of
+[audio-pipeline-review](audio-pipeline-review/README.md) (R0–R5 done there) and the branch
+`origin/proposed-audio-improvements`, most of which esp-audio-support has superseded.
+
+**The plan in one paragraph.** Measure first: build a bench echo test that plays a known signal
+through the bench intercom and records both what its microphone hears and what the AFE sends out,
+so every change below is judged by numbers rather than by ear. Then, in order of expected effect:
+switch the echo canceller from VOIP mode to full-duplex (FD) mode with its residual-echo
+suppressor on, and stop the AGC from lifting the leftover echo (symptoms 1 and 2); lower the
+microphone gain if the test shows clipping (2 and 3); and, server-side, lower IntercomServer's
+ChatGPT mic gate, which today throws away quiet speech (3). Release only after a bench OTA check.
+
+## Symptoms
+
+1. The first word or few words of far-end audio come back as echo; after that it is acceptable.
+2. A soft residual echo is always there.
+3. ChatGPT has trouble hearing the operator.
+
+## Causes, most likely first
+
+The reference-timing design checked out: the AEC reference is timestamped per DMA block and lined
+up against the recording clock, the bulk delay is ~0–3 ms, and no DMA underrun or AFE ring-buffer
+overflow shows in the logs. What remains is configuration.
+
+- **C1 (symptom 3): IntercomServer's mic gate.** The server forwards mic audio to ChatGPT only
+  after the per-packet RMS has stayed above 1500 (−27 dBFS) for 60 ms, and closes again on every
+  speech-stopped (`IntercomServer/ChatGpt/ChatGptConfiguration.cs:77-84`,
+  `Conversation.cs:689-790`). Production logs show it opening at RMS 1527–4858: speech sits 0–10 dB
+  above the cutoff, so soft speech and word onsets are lost. Also, the conversation starts
+  1.2–1.9 s after the device starts recording, and words in that window are dropped.
+  OpenAI's `input_audio_noise_reduction` is off and no input transcription is configured.
+- **C2 (symptoms 2, 1): weak residual-echo suppression, then AGC gain on the residual.**
+  `I2SRecordingDevice.cpp:94,101` runs `AFE_TYPE_VC` with `AEC_MODE_VOIP_HIGH_PERF`. Espressif's
+  esp-sr docs describe VOIP mode as no longer supported and FD as recommended, and say the NLP
+  (residual-echo suppression) level only takes effect in FD mode, so `aec_nlp_level` is ignored
+  today. The WebRTC AGC comes last with +9 dB compression gain and a −3 dBFS target
+  (`:150-156`): while the operator is silent it lifts the residual echo by up to 9 dB.
+- **C3 (symptom 1): the canceller starts unconverged after every boot.** The AFE is created once
+  and never reset, so it keeps its filter between calls within a boot. But every `audio_config`
+  change reboots the device (`Device.cpp:212-219`), and devices reboot often (123 AFE creations in
+  30 days of logs). If the echo is only bad on the first call after a boot, this is it; if every
+  response onset leaks, it is the canceller re-adapting after silence, which C2's suppressor also
+  covers.
+- **C4 (symptoms 2, 3): the mic may clip before the canceller.** `microphone_gain_bits` 3 plus the
+  int16 clamp (`I2SRecordingDevice.cpp:357-359`) clips anything above −18 dBFS of the INMP441's full
+  scale (~102 dB SPL). The echo inside the box, a few cm from the speaker, can reach that. Clipped
+  echo is nonlinear and the linear filter cannot cancel it. Unmeasured.
+- **C5 (symptom 2): the echo tail may outlast the filter.** `aec_filter_length` 4 is ~64 ms in
+  VOIP mode (16 ms frames). FD mode uses 32 ms frames, so the same 4 may already cover ~128 ms.
+- **C6: an uncounted mic RX DMA overflow** would shift the mic against the reference until the
+  next `start()`. No overflow callback is registered, so it would go unnoticed. Low likelihood.
+- **C7 (symptom 3): NS and AGC compression** can hurt speech recognition (esp-sr warns about NS).
+  Low–medium; OpenAI's own noise reduction is the alternative.
+
+Ruled out or not needed: a reference-timing bug, an esp-sr upgrade (nothing relevant since FD
+arrived in 2.4.3), and the old review's Q1 as proposed (gain bits 3→1 would make the stream 12 dB
+quieter after the AGC and push speech further under C1's gate).
+
+## Work items
+
+State: `todo`, `doing`, `done`, `needs operator`.
+
+### W1 Instrumentation — doing (2026-11-28 evening)
+
+- **W1a Serial debug console** on USB-Serial-JTAG, for the bench: `heap`, `tasks`, `state`,
+  `audio` get/set, `log`, `restart`. Done when every command answers on the bench.
+- **W1b AFE dump that works (L3).** Bench builds only (a Kconfig option, off by default). Sends
+  the AFE input (mic and reference, interleaved) and the AFE output under one frame counter, in
+  datagrams that fit 1472 bytes, to a host:port set on the console.
+- **W1c Counters**: mic samples clamped per second (C4) and mic RX DMA overflows (C6), in
+  `audio_stats`.
+- **W1d Console control for the test**: register/remove a mic endpoint, recording on/off, dump
+  target, and the AFE settings C2–C5 need (mode, NLP level, filter length, AGC gain, NS/AGC on/off)
+  applied by recreating the AFE, so one flash covers every A/B.
+- **W1e Echo test harness** in `tools/echo-test/`: plays a far-end signal (speech plus a sweep) to
+  the bench intercom's UDP 11106, records its mic stream and the dump on the environment's
+  published UDP ports 5101/5102 (`.kubecoder/config.yaml`; the intercom reaches the pod only on
+  `<env-id>.home`), and reports: reference→mic delay, echo coupling, clipping, residual echo
+  level over the first 2 s and afterwards, and ERLE.
+
+### W2 Baseline — todo
+
+Current firmware settings, through W1e: one run right after boot, one after 60 s of idle, one at
+volume 0.44 and one at 0.8 (a residual that grows faster than the volume means nonlinearity).
+
+### W3 Echo canceller configuration (C2, C3, C5) — todo
+
+A/B on the bench through W1d, each against W2:
+
+1. `AFE_TYPE_FD` + `AEC_MODE_FD_HIGH_PERF`, `aec_nlp_level` AGGR, then VERYAGGR.
+2. AGC compression gain 9 → 3–6 dB, or AGC off.
+3. `aec_filter_length` 4 → 8, if the dump shows echo energy past the filter.
+
+Done when the residual over the first 2 s and afterwards are both measurably lower and the chosen
+setting is the firmware default. Near-end speech quality under double talk (the operator talking
+over ChatGPT) needs the operator: with VERYAGGR it may chop.
+
+### W4 Microphone gain (C4) — todo
+
+If W2 shows clamped samples: `microphone_gain_bits` 3 → 2 (clips at ~108 dB SPL), with the
+`min(bits, 16)` clamp from the old branch. Win the level back with the AGC or `afe_linear_gain`,
+not with pre-AFE gain. Deployed intercoms keep their NVS value, so a changed default needs an
+`audio_config` push to each, or a one-time migration.
+
+### W5 Start of call (C3) — todo
+
+After W3, check whether the first call after a boot still leaks. If it does: apply
+`audio_config` without a reboot, so a settings change does not reset the canceller.
+
+### W6 Mic RX overflow (C6) — todo, only if W1c counts any
+
+Re-anchor `recording_time` when an overflow fires.
+
+### W7 IntercomServer, ChatGPT input (C1, C7) — needs operator
+
+In IntercomServer and IntercomDeploy; production config, so the operator rules on each:
+
+1. `CHATGPT_MIC_GATE_THRESHOLD` 1500 → ~500 (−36 dBFS) now; consider 0 once W3 has the echo
+   down, since the gate exists mostly to keep echo out.
+2. Buffer the mic from the device's recording start until the conversation is up, so the first
+   words are not lost.
+3. Turn on input transcription, to see what ChatGPT heard; and try
+   `input_audio_noise_reduction: near_field`.
+4. Diagnose with `CHATGPT_DEBUG_AUDIO_DIR` (mic, model-input, sent and received WAVs per
+   conversation) and `scripts/mic_gate_sim.py`.
+5. Minor: `OnAudioReceived` is an `async void` per packet and ignores the counter, so packets can
+   reorder.
+
+### W8 Hygiene from the old branch — todo
+
+L4 and L8 cherry-pick from `6e0b7b6`; L3 is W1b; L5 (asserts → assignments) when W3 touches the
+AFE setup anyway; `PLAYBACK_DMA_MS` 90 → 60 (`7de9c26`'s figure, not 30) with a check of
+`audio_stats.output_underruns`, since an underrun shifts the reference for the rest of a stream.
+After this, `origin/proposed-audio-improvements` holds nothing more to take.
+
+### W9 Release — needs operator
+
+Bench OTA check (CLAUDE.md), then push on the operator's go, then watch the intercoms come up.
+
+## Needs the operator
+
+- W3: a double-talk check, talking over ChatGPT on the bench intercom.
+- W7: every IntercomServer/IntercomDeploy change.
+- W9: the push.
+
+## Progress log
+
+- 2026-11-28 evening: plan written; bench added to this environment; UDP ports 5101/5102 published
+  for the echo test.

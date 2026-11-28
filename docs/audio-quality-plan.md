@@ -37,7 +37,8 @@ What the measurements left:
   in every mode. In production that is the first call after an OTA install (W5.2).
 - **Symptom 2's remainder** is a resonance around 250 Hz in the speaker and case, which no
   canceller removes and which a louder volume makes much worse. Ruling: cap the volume (W11).
-- **Symptom 3** is mostly the server's mic gate (W7). The mic gain change (W4) waits on it.
+- **Symptom 3** is mostly the server's mic gate (W7); slice 006 lowers it to 500. The mic gain
+  change (W4) waits on that deploy.
 
 Next, in this order:
 
@@ -263,6 +264,12 @@ restarted its planning on it. Its outcome, and the before/after debug captures i
 for, are read there with the `pilot-projects` tools; Pilot does not write into this environment.
 A change to this plan that matters to the server side is sent to Pilot in a conversation about
 that project.
+
+What slice 006 plans (Pilot, 2026-11-28 21:39 UTC): the mic gate stays, reshaped for GPT-Live
+(it sends silence while closed and closes after a quiet spell) with its threshold down from 1500
+to 500; whether it can go is judged at the project's voice check (t4, plan note n9), with a first
+call after an OTA install among the test conversations. So W4 can go ahead once slice 006 is
+deployed with that threshold, on pvginkel's go. Tonight's results went to Pilot too (note n9).
 
 In IntercomServer and IntercomDeploy; production config, so the operator rules on each:
 

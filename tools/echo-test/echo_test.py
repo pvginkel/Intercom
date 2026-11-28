@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""The bench echo test: plays a known far-end signal through the bench intercom and measures its echo.
+
+    echo_test.py run --label baseline [--volume 0.6]
+    echo_test.py analyze <run dir>
+    echo_test.py compare <run dir> <run dir>...
+    echo_test.py selftest
+
+See README.md for what it measures and the network arrangement.
+"""
+
+import argparse
+import datetime
+import json
+import os
+import re
+import signal
+import socket
+import sys
+import time
+from pathlib import Path
+
+import analysis
+import capture
+import farend
+from bench import Console, ConsoleError
+
+RUNS_ROOT = Path("/work/scratch/echo-runs")
+DEVICE = "10.1.1.85"
+DEVICE_PORT = 11106
+MIC_PORT = 5101
+DUMP_PORT = 5102
+# After `recording on`, before the far-end signal: the AFE starts and the mic stream gets going.
+SETTLE_S = 1.5
+# After the last packet goes out: the sender's 500 ms lead, the device's 200 ms lead and 90 ms of DMA
+# play out, then the AFE's latency.
+DRAIN_S = 1.2
+
+
+def public_host():
+    """The environment's load-balancer address: the only one at which the intercom reaches this pod."""
+    env = os.environ.get("KUBECODER_ENVIRONMENT_ID")
+    if not env:
+        sys.exit("KUBECODER_ENVIRONMENT_ID is not set; pass --public-host")
+    return socket.gethostbyname(f"{env}.home")
+
+
+def _interrupt(*_):
+    raise KeyboardInterrupt
+
+
+def run(args):
+    pcm, segments = farend.build()
+    host = args.public_host or public_host()
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    run_dir = Path(args.out) / f"{stamp}-{args.label}"
+    mic_target = f"{host}:{args.mic_port}"
+    dump_target = f"{host}:{args.dump_port}"
+
+    console = Console()
+    commands = console.commands()
+    missing = {"endpoint", "recording"} - commands
+    if args.volume is not None:
+        missing |= {"volume"} - commands
+    if missing:
+        sys.exit(f"The firmware's console lacks {', '.join(sorted(missing))}; help lists {', '.join(sorted(commands))}")
+    use_dump = "dump" in commands and not args.no_dump
+    if not use_dump:
+        print("No dump: the analysis has the mic stream only", flush=True)
+
+    mic_rx = capture.Receiver(capture.bind_udp(args.mic_port), "mic")
+    dump_rx = capture.Receiver(capture.bind_udp(args.dump_port), "dump") if use_dump else None
+    meta = {
+        "label": args.label,
+        "started_utc": stamp,
+        "device": f"{args.device}:{args.device_port}",
+        "mic_target": mic_target,
+        "dump_target": dump_target if use_dump else None,
+        "rate": farend.RATE,
+        "segments": segments,
+        "warnings": [],
+    }
+
+    # A SIGTERM tears down as an interrupt does.
+    signal.signal(signal.SIGTERM, _interrupt)
+
+    done = []
+    try:
+        meta["state_before"] = console.state()
+        if meta["state_before"].get("recording"):
+            meta["warnings"].append("the device was recording before the run")
+        mic_rx.start()
+        if dump_rx:
+            dump_rx.start()
+        if args.volume is not None:
+            console.run(f"volume {args.volume:g}", expect=r"^Volume ")
+            done.append("volume")
+        console.run(f"endpoint add {mic_target}", expect=re.escape(mic_target))
+        done.append("endpoint")
+        if use_dump:
+            console.run(f"dump {dump_target}", expect="^Dumping to " + re.escape(dump_target))
+            done.append("dump")
+        console.run("recording on")
+        done.append("recording")
+
+        time.sleep(SETTLE_S)
+        if not mic_rx.datagrams:
+            raise ConsoleError(f"no mic stream on UDP {args.mic_port} {SETTLE_S} s after recording on")
+        if dump_rx and not dump_rx.datagrams:
+            raise ConsoleError(f"no dump on UDP {args.dump_port} {SETTLE_S} s after recording on")
+
+        print(f"Playing {len(pcm) / farend.RATE:.1f} s to {args.device}:{args.device_port}", flush=True)
+        meta["sender"] = capture.send_stream(pcm, (args.device, args.device_port), farend.RATE)
+        time.sleep(DRAIN_S)
+        meta["state_after"] = console.state()
+    finally:
+        teardown(console, done, meta, mic_target)
+        mic_rx.stop()
+        if dump_rx:
+            dump_rx.stop()
+
+    stream, stream_stats = capture.reassemble_stream(mic_rx.datagrams)
+    stream_stats["senders"] = dict(mic_rx.senders)
+    meta["capture"] = {"stream": stream_stats}
+    dump = {}
+    if dump_rx:
+        dump, dump_stats = capture.reassemble_dump(dump_rx.datagrams)
+        dump_stats["senders"] = dict(dump_rx.senders)
+        meta["capture"]["dump"] = dump_stats
+    meta["console"] = console.transcript
+    analysis.write_run(run_dir, pcm, dump, stream, meta)
+    print(f"Saved {run_dir}", flush=True)
+    analyze_dir(run_dir)
+
+
+def teardown(console, done, meta, mic_target):
+    """Undoes what the run set up, each step on its own, so one that fails leaves the rest to run."""
+    steps = {
+        "recording": "recording off",
+        "dump": "dump off",
+        "endpoint": f"endpoint remove {mic_target}",
+    }
+    for key in ("recording", "dump", "endpoint"):
+        if key in done:
+            try:
+                console.run(steps[key])
+            except Exception as error:  # noqa: BLE001 - the rest still has to run
+                meta["warnings"].append(f"teardown {steps[key]!r}: {error}")
+                print(f"Teardown {steps[key]!r} failed: {error}", file=sys.stderr, flush=True)
+    if "volume" in done:
+        volume = (meta.get("state_before") or {}).get("volume")
+        if volume is not None:
+            try:
+                console.run(f"volume {volume:.3g}")
+            except Exception as error:  # noqa: BLE001
+                meta["warnings"].append(f"teardown volume: {error}")
+                print(f"Restoring the volume failed: {error}", file=sys.stderr, flush=True)
+
+
+def analyze_dir(run_dir):
+    result = analysis.analyze(run_dir)
+    print(analysis.save(run_dir, result))
+    return result
+
+
+def load_result(run_dir):
+    path = Path(run_dir) / "analysis.json"
+    if path.exists():
+        return json.loads(path.read_text())
+    result = analysis.analyze(run_dir)
+    analysis.save(run_dir, result)
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("run", help="set up the device, play, record, tear down and analyse")
+    p.add_argument("--label", required=True, help="the run's name, in its directory and the table")
+    p.add_argument("--volume", type=float, help="the device volume for the run, 0 to 1; restored after it")
+    p.add_argument("--device", default=DEVICE, help=f"the intercom's address ({DEVICE})")
+    p.add_argument("--device-port", type=int, default=DEVICE_PORT)
+    p.add_argument("--public-host", help="the address the intercom sends to (<env-id>.home, resolved)")
+    p.add_argument("--mic-port", type=int, default=MIC_PORT)
+    p.add_argument("--dump-port", type=int, default=DUMP_PORT)
+    p.add_argument("--no-dump", action="store_true", help="leave the AFE dump off")
+    p.add_argument("--out", default=str(RUNS_ROOT), help=f"where run directories go ({RUNS_ROOT})")
+
+    p = sub.add_parser("analyze", help="analyse a run directory again")
+    p.add_argument("dir")
+
+    p = sub.add_parser("compare", help="one table, a column per run")
+    p.add_argument("dirs", nargs="+")
+    p.add_argument("--reanalyze", action="store_true", help="analyse each again rather than read analysis.json")
+
+    sub.add_parser("selftest", help="check the capture and the analysis against a synthetic run")
+
+    args = parser.parse_args()
+    if args.command == "run":
+        if args.volume is not None and not 0 <= args.volume <= 1:
+            parser.error("--volume is from 0 to 1")
+        try:
+            run(args)
+        except ConsoleError as error:
+            sys.exit(f"Console: {error}")
+    elif args.command == "analyze":
+        analyze_dir(args.dir)
+    elif args.command == "compare":
+        results = [analysis.analyze(d) if args.reanalyze else load_result(d) for d in args.dirs]
+        print(analysis.table(results))
+    elif args.command == "selftest":
+        import synth
+
+        sys.exit(0 if synth.selftest() else 1)
+
+
+if __name__ == "__main__":
+    main()

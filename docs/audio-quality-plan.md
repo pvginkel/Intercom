@@ -13,6 +13,42 @@ suppressor on, and stop the AGC from lifting the leftover echo (symptoms 1 and 2
 microphone gain if the test shows clipping (2 and 3); and, server-side, lower IntercomServer's
 ChatGPT mic gate, which today throws away quiet speech (3). Release only after a bench OTA check.
 
+## Where it stands (end of 2026-11-28)
+
+**Nothing is pushed.** Everything below is committed on local `main` in the Intercom environment
+(pvginkel-intercom-2c5e85), every commit after `43deb39`. A push releases all of it over the air
+to every intercom (CLAUDE.md), so the push is W10, after its checks.
+
+Done and measured on the bench intercom (intercom_6, a spare production unit):
+
+- The instrumentation (W1): a serial console, a working AFE dump, mic counters, runtime AFE
+  control (`afe`), and the echo test in `tools/echo-test/` (its README says how to run it).
+- The baseline (W2) and an A/B of 21 runs (W3). **FD with `nlp aggr` is the new default**
+  (`1ed0f31`): the steady residual echo is 7–50 dB lower at the median.
+- A memory leak in every state change, since June (`20d0072`).
+- The event-loop stack (`e3ec780`), a recording's onset carrying the previous one's tail
+  (`6d74613`), the old branch's L4, L5 and L8 (`13ccb48`), and mic settings applying without a
+  reboot (`f642f3a`).
+- The server-side items went to Pilot's `intercom-voice-assistant` project (W7).
+
+What the measurements left:
+
+- **Symptom 1**, the first words after a boot: a fresh canceller leaks for about half a second,
+  in every mode. In production that is the first call after an OTA install (W5.2).
+- **Symptom 2's remainder** is a resonance around 250 Hz in the speaker and case, which no
+  canceller removes and which a louder volume makes much worse. Ruling: cap the volume (W11).
+- **Symptom 3** is mostly the server's mic gate (W7). The mic gain change (W4) waits on it.
+
+Next, in this order:
+
+1. W11.1: measure the cancelling's knee at volume 0.4–0.7 (plays audio: the operator's OK).
+2. The operator's ear on the bench: a call with FD, talking over the far end (double talk), and
+   the level of their voice. This is the check `aggr` and W4 still need.
+3. W11.2 and W11.3: pick the cap and read the production intercoms' volumes.
+4. W10: the bench OTA check, then the push on the operator's go. W11's cap and W4's mic gain go
+   to the intercoms as `audio_config` pushes after the release.
+5. W5.2 (ducking while the canceller is fresh), with the harness's `--fresh`.
+
 ## Symptoms
 
 1. The first word or few words of far-end audio come back as echo; after that it is acceptable.
@@ -63,7 +99,7 @@ quieter after the AGC and push speech further under C1's gate).
 
 State: `todo`, `doing`, `done`, `needs operator`.
 
-### W1 Instrumentation — doing (2026-11-28 evening)
+### W1 Instrumentation — done (2026-11-28)
 
 - **W1a Serial debug console — done (`1b9c8da`).** USB-Serial-JTAG is now the primary console
   (UART0 no longer prints; nothing on the board uses it). `heap`, `tasks` (stack high-water and
@@ -137,12 +173,15 @@ What it shows:
 - Echo energy past 64 ms is −26 dB, past 128 ms −37 dB: the filter length (C5) is a minor term.
 - No gaps, underruns, RX overflows or dump losses; the AFE output trails its input by 128 ms.
 
-### W3 Echo canceller configuration (C2, C3, C5) — measured; default change todo
+### W3 Echo canceller configuration (C2, C3, C5) — done (`1ed0f31`)
 
 **Decided by the measurements: FD, `nlp aggr`, `filter 4` become the firmware defaults.** Not
 `veryaggr` (no consistent gain over `aggr`, more risk of chopping in double talk), and not a
 longer filter (FD with filter 8 takes 102% of core 1; the echo past 128 ms is −37 dB anyway).
-Done when that is the compiled default and the bench boots into it.
+Done: `1ed0f31` builds boot and the `afe` console from the same settings (FD, aggr, filter 4,
+WebRTC NS, WebRTC AGC 9 dB / 3 dBFS, linear gain 1), and the bench boots into
+`AEC(FD_HIGH_PERF, NLP_AGGRESSIVE) -> NS(WebRTC) -> AGC(WebRTC)`. Internal RAM free went from
+~29 K to ~108 K, since FD keeps its buffers in PSRAM (211 K PSRAM free).
 
 The A/B, 2026-11-28 20:48–21:17 UTC, 21 runs in `/work/scratch/echo-runs/20261128T2048*` to
 `T2116*`, harness `53a2a75` (`--afe`, `--fresh`). Each cell fresh/settled: "fresh" right after
@@ -190,7 +229,8 @@ It lowers the near-end voice as well: the AFE output fell 2 dB with bits 2, and 
 AGC 3 sends the voice up to 12 dB quieter than today. With the server's gate at 1500 that makes
 symptom 3 worse, so W7.1 (or GPT-Live's removal of the gate) lands first, and the operator
 checks the level by voice. AGC 9 → 3 only after that check. Deployed intercoms keep their NVS
-value, so the change is an `audio_config` push to each, or a one-time migration.
+value, so the change is an `audio_config` push to each, or a one-time migration. Since
+`f642f3a`, a push that changes only `microphone_gain_bits` applies at once, without a reboot.
 
 ### W5 Start of call (C3) — todo
 
@@ -198,10 +238,16 @@ Measured: only a freshly created canceller leaks; idle time does not undo it. In
 AFE is created at boot, and intercoms boot on OTA installs and the rare fleet-wide panic (W9),
 so it is the first call after a release. Two parts:
 
-1. Apply `audio_config` without a reboot, so a settings change does not reset the canceller
-   (today it saves and calls `esp_restart()`). Fields the player owns may need esp-audio-support
-   to take a new configuration at runtime.
-2. For the first call after a boot: while the canceller is fresh, duck the AFE output during
+1. Apply `audio_config` without a reboot, so a settings change does not reset the canceller.
+   **Partly done (`f642f3a`):** `microphone_gain_bits`, `recording_auto_volume_enabled` and
+   `recording_smoothing_factor` apply at once (and are still saved), and an `audio_config`
+   that changes nothing no longer reboots. The rest still save and restart: making them live
+   needs esp-audio-support's `AudioPlayer` to take a new volume range (`volume_scale_low`,
+   `volume_scale_high`), a new auto-volume setting (`playback_auto_volume_enabled`,
+   `playback_target_db`) and a new ring and lead (`audio_buffer_ms`, which also resizes the
+   recorder's reference buffer); `enable_audio_processing` changes what feeds the AFE and stays
+   on restart. That is a change in esp-libs, from its own environment.
+2. **Todo.** For the first call after a boot: while the canceller is fresh, duck the AFE output during
    far-end activity (half duplex) for its first few seconds of far-end audio. Needs a bench A/B
    with the harness's `--fresh`, and the operator's ear for the near-end cost.
 
@@ -231,12 +277,67 @@ In IntercomServer and IntercomDeploy; production config, so the operator rules o
 5. Minor: `OnAudioReceived` is an `async void` per packet and ignores the counter, so packets can
    reorder.
 
-### W8 Hygiene from the old branch — todo
+### W8 Hygiene from the old branch — done but for the DMA size
 
-L4 and L8 cherry-pick from `6e0b7b6`; L3 is W1b; L5 (asserts → assignments) when W3 touches the
-AFE setup anyway; `PLAYBACK_DMA_MS` 90 → 60 (`7de9c26`'s figure, not 30) with a check of
-`audio_stats.output_underruns`, since an underrun shifts the reference for the rest of a stream.
-After this, `origin/proposed-audio-improvements` holds nothing more to take.
+Done in `13ccb48`: L4 (`start()`'s result), L5 (AEC on, SE and WakeNet off are set, not
+asserted), L8 (the README points at `board_config.h`), and the `min(bits, 16)` clamp; L3 is
+W1b. findings.md marks them closed.
+
+Left: `PLAYBACK_DMA_MS` 90 → 60 (`7de9c26`'s figure, not 30), checked against
+`audio_stats.output_underruns` on a stream, since an underrun shifts the reference for the
+rest of it. It plays audio, so it waits for an audio session. After it,
+`origin/proposed-audio-improvements` holds nothing more to take and can be deleted.
+
+### W9 Hygiene found on the way — partly done
+
+- **Done (`20d0072`): a memory leak in every state change.** `Application::state_changed()`
+  never freed the state JSON, which `send_state()` only borrows: ~2.3 KB of internal RAM per
+  recording on/off, volume or playing change, since the MDM migration (`1f3d444`, 2026-06-02).
+  About 20 changes exhausted internal RAM on the bench; after the fix, 20 changes leave it
+  unchanged. Production shows no reboots from it: IoT Support's forwarded device logs
+  (Elasticsearch `logstash-http-*`, field `entity_id`) for 15–28 Nov show the six production
+  intercoms up for days at a time, rebooting together on OTA installs (a burst on 27–28 Nov) and
+  in two fleet-wide PANICs (15 Nov 00:16, 22 Nov 04:33, the same second on every device), and no
+  out-of-memory line. So in daily use C3 hits the first call after an OTA install, which on
+  2026-11-28, a day of several releases, was often.
+- The two fleet-wide PANICs have an unknown cause: the panic output is not forwarded, only the
+  next boot's `ESP_RST_PANIC`. A common trigger (Wi-Fi, the broker) is likely. Worth a core dump
+  to flash, reported at the next boot, so the next one can be decoded.
+- **Done (`6d74613`): a recording started with the previous one's tail**, 16–48 ms the AFE
+  still held, the kind of onset artefact the voice-assistant project suspects. A recording now
+  discards the AFE output of frames fed before it started; the canceller is not reset. Whether
+  the AFE's own ~38 ms delay still lets some of the tail through shows in the dump on the next
+  audio session.
+- **Done (`e3ec780`): `sys_evt` had 288 of 2304 bytes of stack left**; it has 1660 of 3584 now.
+  The main task had 1972 of 6144 left with OTA off; the update check runs on it, so the bench
+  OTA check measures it with OTA on.
+- A restart runs the shutdown handlers twice (the MQTT disconnect during shutdown makes esp-mdm
+  call `esp_restart()` again). Harmless so far.
+- The local `sdkconfig` is untracked and never regenerated by the build; this environment's was
+  stale (power management on, UDP mailbox 6). It was deleted and regenerated on 2026-11-28. CI
+  starts clean, so releases were not affected. Delete `sdkconfig` after changing
+  `sdkconfig.defaults` or an esp-libs component's defaults.
+- Optional: ESP-IDF may be upgraded (operator, 2026-11-28). Nothing in this plan needs it; esp-sr
+  is a separate component. If done, it changes the Jenkinsfile pin and the environment's
+  `esp-idf` catalog tool together.
+
+### W10 Release — needs operator
+
+The release is everything on local `main` after `43deb39`. Before the push:
+
+1. The operator's ear on the bench (next steps, item 2), since FD with `aggr` has not met a
+   near-end talker.
+2. The bench OTA check (CLAUDE.md): OTA on for intercom_6 in IoT Support; flash the candidate
+   build, let its update check find the current release, install it over the air and reach
+   `Startup complete` (that proves the candidate can fetch a fix). With OTA off again, flash the
+   candidate back for the rest:
+   - `tasks`: `main`'s stack high-water with OTA on (1972 of 6144 left with OTA off);
+   - FD's 32 ms reads from boot on a real stream: no `mic_rx_overflows`, no underruns;
+   - the console's primary USB-Serial-JTAG with no host: a unit on a charger, not a PC, boots
+     and streams normally (read from the IDF source, never tested unplugged);
+   - the v1 build is untested on hardware (it differs from v2 in Wi-Fi TX power only).
+3. The push, on the operator's go; then watch the intercoms' `Startup complete` in IoT
+   Support's device logs.
 
 ### W11 Playback nonlinearity (symptom 2's remainder) — todo: cap the volume
 
@@ -263,48 +364,18 @@ cancelled well there; 0.8 (−12.4 dB) broke it.
 Only if the cap does not take the residual low enough: a playback high-pass around 250–300 Hz
 in esp-audio-support, or damping the case.
 
-### W9 Hygiene found on the way — todo
-
-- **Done (`20d0072`): a memory leak in every state change.** `Application::state_changed()`
-  never freed the state JSON, which `send_state()` only borrows: ~2.3 KB of internal RAM per
-  recording on/off, volume or playing change, since the MDM migration (`1f3d444`, 2026-06-02).
-  About 20 changes exhausted internal RAM on the bench; after the fix, 20 changes leave it
-  unchanged. Production shows no reboots from it: IoT Support's forwarded device logs
-  (Elasticsearch `logstash-http-*`, field `entity_id`) for 15–28 Nov show the six production
-  intercoms up for days at a time, rebooting together on OTA installs (a burst on 27–28 Nov) and
-  in two fleet-wide PANICs (15 Nov 00:16, 22 Nov 04:33, the same second on every device), and no
-  out-of-memory line. So in daily use C3 hits the first call after an OTA install, which on
-  2026-11-28, a day of several releases, was often.
-- The two fleet-wide PANICs have an unknown cause: the panic output is not forwarded, only the
-  next boot's `ESP_RST_PANIC`. A common trigger (Wi-Fi, the broker) is likely. Worth a core dump
-  to flash, reported at the next boot, so the next one can be decoded.
-- The AFE's last 16–48 ms of a recording is sent at the start of the next one: flush the AFE on
-  `start()`. This is a small onset artefact of the kind the voice-assistant project suspects.
-
-- `sys_evt` (the default event loop task) has 288 of 2304 bytes of stack left: raise
-  `CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE` to 3584 before the next release. The main task had
-  1980 of 6144 left with OTA off; the update check runs on it, so measure it with OTA on too.
-- A restart runs the shutdown handlers twice (the MQTT disconnect during shutdown makes esp-mdm
-  call `esp_restart()` again). Harmless so far.
-- The local `sdkconfig` is untracked and never regenerated by the build; this environment's was
-  stale (power management on, UDP mailbox 6). It was deleted and regenerated on 2026-11-28. CI
-  starts clean, so releases were not affected. Delete `sdkconfig` after changing
-  `sdkconfig.defaults` or an esp-libs component's defaults.
-- Optional: ESP-IDF may be upgraded (operator, 2026-11-28). Nothing in this plan needs it; esp-sr
-  is a separate component. If done, it changes the Jenkinsfile pin and the environment's
-  `esp-idf` catalog tool together.
-
-### W10 Release — needs operator
-
-Bench OTA check (CLAUDE.md), then push on the operator's go, then watch the intercoms come up.
 
 ## Needs the operator
 
-- W3: a double-talk check, talking over ChatGPT on the bench intercom.
-- W7: every IntercomServer/IntercomDeploy change.
-- W10: the push.
+- An OK for each audio session on the bench (W11.1, W8's DMA, W5.2): the speaker plays.
+- W3/W4: a call on the bench intercom, talking over the far end, and the level of their voice.
+- W7: the rulings the voice-assistant project puts to them.
+- W10: OTA on for intercom_6 for the OTA check, and the push.
 
 ## Progress log
 
 - 2026-11-28 evening: plan written; bench added to this environment; UDP ports 5101/5102 published
-  for the echo test. W1a done.
+  for the echo test. W1 done; W2 baseline; the state-JSON leak found and fixed; W3's A/B (21
+  runs, 20:48–21:17 UTC), after which the operator called off audio for the evening; FD became the
+  default; W8 and W9 items and W5.1's first part done without audio. Server items to Pilot. The
+  operator ruled W11: cap the volume.

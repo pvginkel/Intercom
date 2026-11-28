@@ -10,6 +10,10 @@ CONFIG_MQTT_USE_CORE_1=y
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144
 CONFIG_MAIN_TASK_STACK_SIZE=6144
 
+# The default event loop's task (sys_evt), which runs the handlers of the Wi-Fi and IP events. At
+# its default of 2304 bytes it had 288 left on the bench (docs/audio-quality-plan.md, W9).
+CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=3584
+
 # Console
 
 # The native USB (USB-Serial-JTAG) is the primary console: the debug console (main/DebugConsole.cpp)

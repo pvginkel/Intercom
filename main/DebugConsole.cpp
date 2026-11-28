@@ -114,7 +114,9 @@ esp_err_t DebugConsole::setup() {
         {
             .command = "audio",
             .help = "Without arguments, the audio configuration. With them, sets one setting as an MQTT "
-                    "audio_config does: it is saved to NVS, and the device restarts",
+                    "audio_config does: it is saved to NVS, and applied at once for microphone_gain_bits, "
+                    "recording_auto_volume_enabled and recording_smoothing_factor, or by a restart for the "
+                    "others",
             .hint = "[<name> <value>]",
             .func_w_context = call_command<&DebugConsole::audio_command>,
             .context = this,
@@ -507,7 +509,7 @@ int DebugConsole::audio_command(int argc, char** argv) {
         return 1;
     }
 
-    printf("Applying %s: the device saves it and restarts\n", document.c_str());
+    printf("Applying %s: the device saves it, and restarts unless %s applies at once\n", document.c_str(), name);
 
     return 0;
 }

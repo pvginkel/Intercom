@@ -223,14 +223,33 @@ vector<string> Device::get_endpoints() {
     return result;
 }
 
+// Saves it, and applies at once what the recording device takes while recording (audio plan W5.1), so a
+// change of only those keeps the echo canceller as it has converged. The others are the player's, set
+// at its begin(), and the AFE input's, so a change of any of them restarts the device, as every change
+// did before.
 void Device::set_audio_configuration(const AudioConfiguration& config) {
+    auto without_restart = _state.audio_config;
+    without_restart.microphone_gain_bits = config.microphone_gain_bits;
+    without_restart.recording_auto_volume_enabled = config.recording_auto_volume_enabled;
+    without_restart.recording_smoothing_factor = config.recording_smoothing_factor;
+
+    const auto restart = !(config == without_restart);
+
     _state.audio_config = config;
 
     save_state();
 
-    ESP_LOGI(TAG, "Audio configuration changed; restarting device");
+    if (restart) {
+        ESP_LOGI(TAG, "Audio configuration changed; restarting device");
 
-    esp_restart();
+        esp_restart();
+    }
+
+    ESP_LOGI(TAG, "Audio configuration changed; applied without a restart");
+
+    _recording_device.apply_audio_configuration(config);
+
+    _state_changed.call();
 }
 
 cJSON* Device::get_state() {

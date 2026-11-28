@@ -290,7 +290,8 @@ void Application::state_changed() {
     cJSON_Delete(state);
 }
 
-// From MQTT and from the console. The device saves the configuration and restarts.
+// From MQTT and from the console. The device saves the configuration, and restarts unless only the settings
+// it applies at once changed (Device::set_audio_configuration()).
 void Application::apply_audio_configuration(const string& json) {
     AudioConfiguration config;
     if (parse_audio_configuration(json, config)) {

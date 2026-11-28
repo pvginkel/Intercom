@@ -65,10 +65,11 @@ class I2SRecordingDevice {
     int16_t *_reference_buffer;
     void *_read_buffer;
     size_t _read_buffer_len;
-    // From the audio configuration, or the console's runtime override.
+    // From the audio configuration, also while recording (apply_audio_configuration()), or the console's
+    // runtime override of the gain.
     atomic<uint8_t> _microphone_gain_bits;
-    bool _auto_volume_enabled;
-    float _smoothing_factor;
+    atomic<bool> _auto_volume_enabled;
+    atomic<float> _smoothing_factor;
     bool _enable_audio_processing;
     AfeDump _dump;
     atomic<uint32_t> _mic_clamped{};
@@ -78,6 +79,10 @@ public:
     I2SRecordingDevice() = default;
 
     void begin(const AudioConfiguration &audio_config);
+    // Takes the settings of `audio_config` that apply at once, also while recording: the pre-AFE gain
+    // (microphone_gain_bits) and the auto-volume (recording_auto_volume_enabled and
+    // recording_smoothing_factor). The others take a restart.
+    void apply_audio_configuration(const AudioConfiguration &audio_config);
     void on_recording_changed(function<void(bool)> func) { _recording_changed.add(func); }
     bool is_recording() { return _recording; }
     bool start();
@@ -111,5 +116,5 @@ private:
     void begin_afe();
     esp_err_t create_afe(const AfeSettings &settings);
     void recreate_afe();
-    int32_t scale_sample(int32_t sample, float &smoothed_peak);
+    int32_t scale_sample(int32_t sample, float smoothing_factor, float &smoothed_peak);
 };

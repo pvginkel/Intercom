@@ -10,4 +10,6 @@ struct AudioConfiguration {
     float recording_smoothing_factor{};
     bool playback_auto_volume_enabled{};
     float playback_target_db{};
+
+    bool operator==(const AudioConfiguration &) const = default;
 };

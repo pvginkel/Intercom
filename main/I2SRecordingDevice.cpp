@@ -25,9 +25,7 @@ struct I2SRecordingDevice::AfeRequest {
 
 void I2SRecordingDevice::begin(const AudioConfiguration& audio_config) {
     _enable_audio_processing = audio_config.enable_audio_processing;
-    _microphone_gain_bits = audio_config.microphone_gain_bits;
-    _auto_volume_enabled = audio_config.recording_auto_volume_enabled;
-    _smoothing_factor = audio_config.recording_smoothing_factor;
+    apply_audio_configuration(audio_config);
 
     _feed_buffer.initialize(AUDIO_BUFFER_LEN(audio_config.audio_buffer_ms * 2));
 
@@ -107,6 +105,13 @@ void I2SRecordingDevice::begin_i2s() {
         .on_send_q_ovf = nullptr,
     };
     ESP_ERROR_CHECK(i2s_channel_register_event_callback(_chan, &callbacks, this));
+}
+
+// The read task takes them at its next block.
+void I2SRecordingDevice::apply_audio_configuration(const AudioConfiguration& audio_config) {
+    _microphone_gain_bits = audio_config.microphone_gain_bits;
+    _auto_volume_enabled = audio_config.recording_auto_volume_enabled;
+    _smoothing_factor = audio_config.recording_smoothing_factor;
 }
 
 RecordingStats I2SRecordingDevice::get_stats() const {
@@ -348,7 +353,7 @@ void I2SRecordingDevice::recreate_afe() {
     request->done.signal();
 }
 
-int32_t I2SRecordingDevice::scale_sample(int32_t sample, float& smoothed_peak) {
+int32_t I2SRecordingDevice::scale_sample(int32_t sample, float smoothing_factor, float& smoothed_peak) {
     // This logic implements a smoothing algorithm to dynamically
     // scale the raw samples to 16 bits.
 
@@ -361,7 +366,7 @@ int32_t I2SRecordingDevice::scale_sample(int32_t sample, float& smoothed_peak) {
     if (abs_sample > smoothed_peak) {
         smoothed_peak = abs_sample;
     } else {
-        smoothed_peak = smoothed_peak * (1.0f - _smoothing_factor) + abs_sample * _smoothing_factor;
+        smoothed_peak = smoothed_peak * (1.0f - smoothing_factor) + abs_sample * smoothing_factor;
     }
 
     // Prevent division by zero or very small numbers.
@@ -524,6 +529,8 @@ void I2SRecordingDevice::read_task() {
         const auto reference_samples = reference_read / sizeof(int16_t);
         // The shift below is undefined past 16 bits, and an MQTT audio_config may set any.
         const uint8_t microphone_gain_bits = min<uint8_t>(_microphone_gain_bits, 16);
+        const bool auto_volume_enabled = _auto_volume_enabled;
+        const float smoothing_factor = _smoothing_factor;
 
         auto source = (int32_t*)_read_buffer;
         uint32_t clamped = 0;
@@ -540,7 +547,8 @@ void I2SRecordingDevice::read_task() {
             // bits.
 
             const auto raw_sample = (source[i] << 1) >> (16 - microphone_gain_bits);
-            const auto scaled_sample = _auto_volume_enabled ? scale_sample(raw_sample, smoothed_peak) : raw_sample;
+            const auto scaled_sample =
+                auto_volume_enabled ? scale_sample(raw_sample, smoothing_factor, smoothed_peak) : raw_sample;
             const auto sample = (int16_t)clamp<int32_t>(scaled_sample, INT16_MIN, INT16_MAX);
             if (sample != scaled_sample) {
                 clamped++;

@@ -118,6 +118,13 @@ Re-anchor `recording_time` when an overflow fires.
 
 ### W7 IntercomServer, ChatGPT input (C1, C7) — needs operator
 
+Handed to Pilot's project `intercom-voice-assistant` (the move to GPT-Live-1.1, IntercomServer
+slice 006) on 2026-11-28: Pilot added this list and a copy of this plan to the slice's record and
+restarted its planning on it. Its outcome, and the before/after debug captures it asks pvginkel
+for, are read there with the `pilot-projects` tools; Pilot does not write into this environment.
+A change to this plan that matters to the server side is sent to Pilot in a conversation about
+that project.
+
 In IntercomServer and IntercomDeploy; production config, so the operator rules on each:
 
 1. `CHATGPT_MIC_GATE_THRESHOLD` 1500 → ~500 (−36 dBFS) now; consider 0 once W3 has the echo

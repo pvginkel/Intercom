@@ -241,7 +241,9 @@ After this, `origin/proposed-audio-improvements` holds nothing more to take.
 ### W11 Playback nonlinearity (symptom 2's remainder) — todo
 
 The loudest residual left with FD is the ~250 Hz nonlinearity, and volume 0.8 makes it far
-worse. In order: check the bench unit's speaker mounting for a rattle (the operator); a
+worse. The operator heard it during the A/B as a resonance at the start of the sweep (its
+100–300 Hz part) and somewhere in the second speech passage, so it is acoustic, not an
+artefact of the measurement. In order: check the bench unit's speaker mounting for a rattle (the operator); a
 high-pass or notch in the playback path around 250 Hz, measured with the harness (the playback
 chain is in esp-audio-support, a change in esp-libs); and a cap on the playback volume where
 the cancelling holds (between the bench's configured volume and 0.8: measure the knee). Check

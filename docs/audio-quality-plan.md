@@ -238,16 +238,30 @@ AFE setup anyway; `PLAYBACK_DMA_MS` 90 → 60 (`7de9c26`'s figure, not 30) with 
 `audio_stats.output_underruns`, since an underrun shifts the reference for the rest of a stream.
 After this, `origin/proposed-audio-improvements` holds nothing more to take.
 
-### W11 Playback nonlinearity (symptom 2's remainder) — todo
+### W11 Playback nonlinearity (symptom 2's remainder) — todo: cap the volume
 
 The loudest residual left with FD is the ~250 Hz nonlinearity, and volume 0.8 makes it far
 worse. The operator heard it during the A/B as a resonance at the start of the sweep (its
 100–300 Hz part) and somewhere in the second speech passage, so it is acoustic, not an
-artefact of the measurement. In order: check the bench unit's speaker mounting for a rattle (the operator); a
-high-pass or notch in the playback path around 250 Hz, measured with the harness (the playback
-chain is in esp-audio-support, a change in esp-libs); and a cap on the playback volume where
-the cancelling holds (between the bench's configured volume and 0.8: measure the knee). Check
-the production intercoms' volumes against that cap.
+artefact of the measurement. The speaker is a Visaton FR 7 in the operator's own 3D-printed
+case, padded, not tuned.
+
+**Ruling (operator, 2026-11-28): cap the volume** rather than work on the case or filter the
+playback; the A/B's level was louder than an intercom needs. The A/B ran at the bench's volume
+0.6 with `volume_scale_low` −30 and `volume_scale_high` −8 dB, which is −16.8 dB, and FD
+cancelled well there; 0.8 (−12.4 dB) broke it.
+
+1. Measure the knee with the harness at volume 0.4, 0.5, 0.6 and 0.7 on FD (plays audio: the
+   operator's OK first).
+2. Cap below the knee, most simply by lowering `volume_scale_high` from −8 dB so that 1.0 lands
+   at or under today's 0.6 (≈ −17 dB), which keeps Home Assistant's 0–1 range whole. It is an
+   NVS field, so it goes to each intercom as an `audio_config` push (a reboot each, until W5.1
+   applies it live) or as a firmware default plus a one-time migration.
+3. Read each production intercom's `volume` and `audio_config` from its retained MQTT state
+   (IoT Support's device logs did not show them) and say which ones the cap turns down.
+
+Only if the cap does not take the residual low enough: a playback high-pass around 250–300 Hz
+in esp-audio-support, or damping the case.
 
 ### W9 Hygiene found on the way — todo
 

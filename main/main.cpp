@@ -37,7 +37,9 @@ extern "C" void app_main() {
     show_task_statistics();
 #endif
 
-    Application application;
+    // Static, not on the main task's stack: the boot-time firmware check runs on that stack and
+    // needs most of it for TLS. With the application on it, the check overflows the stack.
+    static Application application;
 
     application.begin();
 

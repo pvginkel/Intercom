@@ -3,9 +3,11 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "Queue.h"
 #include "cJSON.h"
+#include "lwip/sockets.h"
 
 // A command console on the native USB (USB-Serial-JTAG), for development on the bench: an agent sends
 // a line through the bench and reads the reply from the serial log. It runs on a task of its own,
@@ -20,10 +22,29 @@ public:
         std::function<cJSON*()> get_state;
         // On the app's task: applies an audio configuration document, as an MQTT audio_config does.
         std::function<void(const std::string& json)> apply_audio_configuration;
+
+        // On the app's task, as the MQTT commands of the same name do. They need the device to have
+        // started, once the network is up.
+        std::function<bool()> is_device_started;
+        std::function<std::vector<std::string>()> get_endpoints;
+        // An endpoint is <IPv4 address>:<port>, which the console has checked.
+        std::function<void(const std::string& endpoint)> add_endpoint;
+        std::function<void(const std::string& endpoint)> remove_endpoint;
+        std::function<void(bool recording)> set_recording;
+        std::function<bool()> is_recording;
+        // Sets the volume, 0 to 1, and answers it after the clamp.
+        std::function<float(float volume)> set_volume;
+        std::function<float()> get_volume;
+
+        // On the app's task: the AFE dump (AfeDump). The target is nullptr to stop it.
+        std::function<esp_err_t(const sockaddr_in* target)> set_dump_target;
+        // False while it is off.
+        std::function<bool(sockaddr_in& target)> get_dump_target;
     };
 
 private:
     struct StateRequest;
+    struct Request;
 
     static constexpr size_t MAX_LINE_LENGTH = 128;
 
@@ -42,6 +63,7 @@ private:
     esp_err_t setup();
     void run(const char* line);
     std::shared_ptr<StateRequest> fetch_state();
+    bool run_on_device(std::function<std::string()> job);
 
     int heap_command(int argc, char** argv);
     int tasks_command(int argc, char** argv);
@@ -49,4 +71,8 @@ private:
     int audio_command(int argc, char** argv);
     int log_command(int argc, char** argv);
     int restart_command(int argc, char** argv);
+    int endpoint_command(int argc, char** argv);
+    int recording_command(int argc, char** argv);
+    int volume_command(int argc, char** argv);
+    int dump_command(int argc, char** argv);
 };

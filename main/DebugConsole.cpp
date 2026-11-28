@@ -54,6 +54,13 @@ struct DebugConsole::StateRequest {
     }
 };
 
+// A job for the app's task and the text it answers, shared with that task's job as StateRequest is.
+struct DebugConsole::Request {
+    Signal done;
+    bool started{};
+    std::string reply;
+};
+
 template <int (DebugConsole::*method)(int, char**)>
 static int call_command(void* context, int argc, char** argv) {
     return (static_cast<DebugConsole*>(context)->*method)(argc, argv);
@@ -124,6 +131,38 @@ esp_err_t DebugConsole::setup() {
             .help = "Restarts the device",
             .hint = nullptr,
             .func_w_context = call_command<&DebugConsole::restart_command>,
+            .context = this,
+        },
+        {
+            .command = "endpoint",
+            .help = "Without arguments, the endpoints the microphone goes to. With them, adds or removes one, as "
+                    "the MQTT add_endpoint and remove_endpoint do",
+            .hint = "[add|remove <IPv4 address>:<port>]",
+            .func_w_context = call_command<&DebugConsole::endpoint_command>,
+            .context = this,
+        },
+        {
+            .command = "recording",
+            .help = "Without arguments, whether the device records. With one, starts or stops recording, as the "
+                    "MQTT recording does",
+            .hint = "[on|off]",
+            .func_w_context = call_command<&DebugConsole::recording_command>,
+            .context = this,
+        },
+        {
+            .command = "volume",
+            .help = "Without arguments, the volume. With one, sets it, as the MQTT set/volume does: it is saved "
+                    "to NVS, with no restart",
+            .hint = "[<0..1>]",
+            .func_w_context = call_command<&DebugConsole::volume_command>,
+            .context = this,
+        },
+        {
+            .command = "dump",
+            .help = "Without arguments, where the AFE dump goes. With a target, sends the AFE's input and output "
+                    "there as UDP datagrams, from frame 0 and sequence number 0; off stops it. Off at boot",
+            .hint = "[<IPv4 address>:<port>|off]",
+            .func_w_context = call_command<&DebugConsole::dump_command>,
             .context = this,
         },
     };
@@ -228,6 +267,68 @@ std::shared_ptr<DebugConsole::StateRequest> DebugConsole::fetch_state() {
     }
 
     return request;
+}
+
+// Runs `job` on the app's task once the device has started, and prints what it answers; false, having
+// said why, when it did not run.
+bool DebugConsole::run_on_device(std::function<std::string()> job) {
+    auto request = std::make_shared<Request>();
+
+    if (!_queue.try_enqueue([this, request, job]() {
+            request->started = _handlers.is_device_started();
+            if (request->started) {
+                request->reply = job();
+            }
+            request->done.signal();
+        })) {
+        printf("The app's queue is full\n");
+        return false;
+    }
+
+    if (!request->done.wait(pdMS_TO_TICKS(APP_TASK_TIMEOUT_MS))) {
+        printf(
+            "The app's task did not answer within %d ms; at boot it runs the update check. The command "
+            "still runs once it gets to it\n",
+            (int)APP_TASK_TIMEOUT_MS);
+        return false;
+    }
+
+    if (!request->started) {
+        printf("The device has not started yet; it starts once the network is up\n");
+        return false;
+    }
+
+    fputs(request->reply.c_str(), stdout);
+
+    return true;
+}
+
+// <IPv4 address>:<port>. The port is checked here: parse_endpoint() takes it with stoi(), which aborts
+// on anything but a number in a build without exceptions.
+static bool parse_target(const char* value, sockaddr_in& target) {
+    const auto colon = strchr(value, ':');
+    if (!colon || colon == value) {
+        return false;
+    }
+
+    // Four parts: lwIP's inet_pton() also takes the shorter forms, such as 1.2.3 for 1.2.0.3.
+    if (std::count(value, (const char*)colon, '.') != 3) {
+        return false;
+    }
+
+    char* end;
+    const auto port = strtol(colon + 1, &end, 10);
+    if (end == colon + 1 || *end || port < 1 || port > 65535) {
+        return false;
+    }
+
+    return parse_endpoint(&target, value) == ESP_OK;
+}
+
+static std::string format_target(const sockaddr_in& target) {
+    const auto ip = ntohl(target.sin_addr.s_addr);
+    return strformat("%" PRIu32 ".%" PRIu32 ".%" PRIu32 ".%" PRIu32 ":%d", ip >> 24, (ip >> 16) & 0xff,
+                     (ip >> 8) & 0xff, ip & 0xff, ntohs(target.sin_port));
 }
 
 static void print_heap(const char* name, uint32_t caps) {
@@ -430,4 +531,140 @@ int DebugConsole::restart_command(int argc, char** argv) {
     fflush(stdout);
 
     esp_restart();
+}
+
+int DebugConsole::endpoint_command(int argc, char** argv) {
+    const auto list = [this]() {
+        const auto endpoints = _handlers.get_endpoints();
+        if (endpoints.empty()) {
+            return std::string("No endpoints\n");
+        }
+
+        std::string reply;
+        for (const auto& endpoint : endpoints) {
+            reply += endpoint + "\n";
+        }
+        return reply;
+    };
+
+    if (argc == 1) {
+        return run_on_device(list) ? 0 : 1;
+    }
+
+    const auto add = argc == 3 && !strcmp(argv[1], "add");
+    const auto remove = argc == 3 && !strcmp(argv[1], "remove");
+    if (!add && !remove) {
+        printf("Usage: endpoint [add|remove <IPv4 address>:<port>]\n");
+        return 1;
+    }
+
+    sockaddr_in target;
+    if (!parse_target(argv[2], target)) {
+        printf("An endpoint is <IPv4 address>:<port>\n");
+        return 1;
+    }
+
+    const std::string endpoint = argv[2];
+
+    return run_on_device([this, add, endpoint, list]() {
+        if (add) {
+            _handlers.add_endpoint(endpoint);
+        } else {
+            _handlers.remove_endpoint(endpoint);
+        }
+        return list();
+    })
+               ? 0
+               : 1;
+}
+
+int DebugConsole::recording_command(int argc, char** argv) {
+    bool recording = false;
+    if (argc > 2 || (argc == 2 && !parse_bool(argv[1], recording))) {
+        printf("Usage: recording [on|off]\n");
+        return 1;
+    }
+
+    const auto set = argc == 2;
+
+    return run_on_device([this, set, recording]() {
+        if (set) {
+            _handlers.set_recording(recording);
+        }
+        return std::string(_handlers.is_recording() ? "Recording\n" : "Not recording\n");
+    })
+               ? 0
+               : 1;
+}
+
+int DebugConsole::volume_command(int argc, char** argv) {
+    float volume = 0;
+    if (argc == 2) {
+        char* end;
+        volume = strtof(argv[1], &end);
+        if (end == argv[1] || *end || !isfinite(volume)) {
+            printf("Usage: volume [<0..1>]\n");
+            return 1;
+        }
+    } else if (argc != 1) {
+        printf("Usage: volume [<0..1>]\n");
+        return 1;
+    }
+
+    const auto set = argc == 2;
+
+    return run_on_device([this, set, volume]() {
+        const auto result = set ? _handlers.set_volume(volume) : _handlers.get_volume();
+        return strformat("Volume %.2f\n", result);
+    })
+               ? 0
+               : 1;
+}
+
+int DebugConsole::dump_command(int argc, char** argv) {
+    if (argc == 1) {
+        return run_on_device([this]() {
+            sockaddr_in target;
+            if (!_handlers.get_dump_target(target)) {
+                return std::string("The dump is off\n");
+            }
+            return strformat("Dumping to %s\n", format_target(target).c_str());
+        })
+                   ? 0
+                   : 1;
+    }
+
+    if (argc != 2) {
+        printf("Usage: dump [<IPv4 address>:<port>|off]\n");
+        return 1;
+    }
+
+    if (!strcmp(argv[1], "off")) {
+        return run_on_device([this]() {
+            (void)_handlers.set_dump_target(nullptr);
+            return std::string("The dump is off\n");
+        })
+                   ? 0
+                   : 1;
+    }
+
+    sockaddr_in target;
+    if (!parse_target(argv[1], target)) {
+        printf("Usage: dump [<IPv4 address>:<port>|off]\n");
+        return 1;
+    }
+
+    return run_on_device([this, target]() {
+        const auto err = _handlers.set_dump_target(&target);
+        if (err != ESP_OK) {
+            return strformat("Cannot start the dump: %s\n", esp_err_to_name(err));
+        }
+        std::string reply = strformat("Dumping to %s\n", format_target(target).c_str());
+        if (!_handlers.is_recording()) {
+            reply += "Not recording: the AFE runs, and the dump sends, once recording is on\n";
+        }
+        return reply;
+    })
+               ? 0
+               : 1;
 }

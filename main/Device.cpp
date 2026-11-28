@@ -35,7 +35,7 @@ static constexpr uint32_t PLAYBACK_DMA_MS = 90;
 #endif
 
 Device::Device(MQTTConnection& mqtt_connection, Controls& controls, Queue& queue)
-    : _mqtt_connection(mqtt_connection), _controls(controls), _queue(queue), _recording_device(_player) {
+    : _mqtt_connection(mqtt_connection), _controls(controls), _queue(queue) {
     _send_buffer = (uint8_t*)malloc(UDPReceiver::MAX_DATAGRAM);
 }
 
@@ -186,6 +186,8 @@ void Device::set_red_led(LedAction* action) { _controls.set_red_led(action); }
 void Device::set_green_led(LedAction* action) { _controls.set_green_led(action); }
 
 void Device::add_endpoint(const string& endpoint) {
+    auto lock = _endpoints_lock.take();
+
     auto it = find_if(_remote_endpoints.begin(), _remote_endpoints.end(),
                       [&endpoint](const Endpoint& ep) { return ep.endpoint == endpoint; });
 
@@ -201,12 +203,24 @@ void Device::add_endpoint(const string& endpoint) {
 }
 
 void Device::remove_endpoint(const string& endpoint) {
+    auto lock = _endpoints_lock.take();
+
     auto it = find_if(_remote_endpoints.begin(), _remote_endpoints.end(),
                       [&endpoint](const Endpoint& ep) { return ep.endpoint == endpoint; });
 
     if (it != _remote_endpoints.end()) {
         _remote_endpoints.erase(it);
     }
+}
+
+vector<string> Device::get_endpoints() {
+    auto lock = _endpoints_lock.take();
+
+    vector<string> result;
+    for (const auto& endpoint : _remote_endpoints) {
+        result.push_back(endpoint.endpoint);
+    }
+    return result;
 }
 
 void Device::set_audio_configuration(const AudioConfiguration& config) {
@@ -262,6 +276,12 @@ cJSON* Device::get_state() {
     cJSON_AddNumberToObject(audio_stats, "receive_errors", stats.receiver.errors);
     cJSON_AddNumberToObject(audio_stats, "datagrams_sent", stats.receiver.sent);
     cJSON_AddNumberToObject(audio_stats, "send_errors", stats.receiver.send_errors);
+
+    const auto recording_stats = _recording_device.get_stats();
+    cJSON_AddNumberToObject(audio_stats, "mic_clamped", recording_stats.mic_clamped);
+    cJSON_AddNumberToObject(audio_stats, "mic_rx_overflows", recording_stats.mic_rx_overflows);
+    cJSON_AddNumberToObject(audio_stats, "dump_sent", recording_stats.dump_sent);
+    cJSON_AddNumberToObject(audio_stats, "dump_dropped", recording_stats.dump_dropped);
 
     return root;
 }
@@ -331,6 +351,8 @@ void Device::send_audio(Span<uint8_t> data) {
         auto this_chunk_len = min(chunk_len, data.len() - offset);
 
         memcpy(_send_buffer + StreamBuffer::HEADER_BYTES, data.buffer() + offset, this_chunk_len);
+
+        auto lock = _endpoints_lock.take();
 
         for (const auto& endpoint : _remote_endpoints) {
             _player.send(endpoint.addr, _send_buffer, this_chunk_len + StreamBuffer::HEADER_BYTES);

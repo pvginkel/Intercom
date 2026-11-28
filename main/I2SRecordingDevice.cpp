@@ -6,12 +6,6 @@
 
 LOG_TAG(I2SRecordingDevice);
 
-I2SRecordingDevice::I2SRecordingDevice(AudioPlayer& player) : _player(player) {
-#ifdef CONFIG_DEVICE_DUMP_AFE_INPUT
-    parse_endpoint(&_dump_target, CONFIG_DEVICE_DUMP_AFE_INPUT_TARGET);
-#endif
-}
-
 void I2SRecordingDevice::begin(const AudioConfiguration& audio_config) {
     _enable_audio_processing = audio_config.enable_audio_processing;
     _microphone_gain_bits = audio_config.microphone_gain_bits;
@@ -81,6 +75,30 @@ void I2SRecordingDevice::begin_i2s() {
             },
     };
     ESP_ERROR_CHECK(i2s_channel_init_std_mode(_chan, &rx_std_cfg));
+
+    // In the I2S interrupt: the driver had no room in its queue for a received block and dropped the
+    // oldest, because read_task() fell behind.
+    const i2s_event_callbacks_t callbacks = {
+        .on_recv = nullptr,
+        .on_recv_q_ovf = [](i2s_chan_handle_t, i2s_event_data_t*, void* user_ctx) -> bool {
+            ((I2SRecordingDevice*)user_ctx)->_mic_rx_overflows++;
+            return false;
+        },
+        .on_sent = nullptr,
+        .on_send_q_ovf = nullptr,
+    };
+    ESP_ERROR_CHECK(i2s_channel_register_event_callback(_chan, &callbacks, this));
+}
+
+RecordingStats I2SRecordingDevice::get_stats() const {
+    const auto dump = _dump.get_stats();
+
+    return {
+        .mic_clamped = _mic_clamped,
+        .mic_rx_overflows = _mic_rx_overflows,
+        .dump_sent = dump.sent,
+        .dump_dropped = dump.dropped,
+    };
 }
 
 void I2SRecordingDevice::begin_afe() {
@@ -342,6 +360,7 @@ void I2SRecordingDevice::read_task() {
         const auto reference_samples = reference_read / sizeof(int16_t);
 
         auto source = (int32_t*)_read_buffer;
+        uint32_t clamped = 0;
 
         for (int i = 0; i < samples; i++) {
             // The INMP441 writes bits 1 through 24. To align this with a 32 bit value,
@@ -357,6 +376,9 @@ void I2SRecordingDevice::read_task() {
             const auto raw_sample = (source[i] << 1) >> (16 - _microphone_gain_bits);
             const auto scaled_sample = _auto_volume_enabled ? scale_sample(raw_sample, smoothed_peak) : raw_sample;
             const auto sample = (int16_t)clamp<int32_t>(scaled_sample, INT16_MIN, INT16_MAX);
+            if (sample != scaled_sample) {
+                clamped++;
+            }
 
             const auto reference_sample = i < reference_samples ? _reference_buffer[i] : 0;
 
@@ -368,17 +390,19 @@ void I2SRecordingDevice::read_task() {
 
             if (work_buffer_offset * sizeof(int16_t) >= _work_buffer_len) {
                 if (_enable_audio_processing) {
+                    _dump.write(AfeDump::Kind::Input, _work_buffer, work_buffer_offset / 2, 2);
+
                     _afe_handle->feed(_afe_data, _work_buffer);
                 } else {
                     _data_available.call({(uint8_t*)_work_buffer, _work_buffer_len});
                 }
 
                 work_buffer_offset = 0;
-
-#ifdef CONFIG_DEVICE_DUMP_AFE_INPUT
-                _player.send(_dump_target, feed_buffer, feed_buffer_len);
-#endif
             }
+        }
+
+        if (clamped) {
+            _mic_clamped += clamped;
         }
     }
 
@@ -392,6 +416,8 @@ void I2SRecordingDevice::forward_task() {
         auto res = _afe_handle->fetch_with_delay(_afe_data, portMAX_DELAY);
         ESP_ERROR_ASSERT(res);
         ESP_ERROR_CHECK(res->ret_value);
+
+        _dump.write(AfeDump::Kind::Output, res->data, (size_t)res->data_size / sizeof(int16_t), 1);
 
         _data_available.call({(uint8_t*)res->data, (size_t)res->data_size});
     }

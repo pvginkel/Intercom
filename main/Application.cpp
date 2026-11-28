@@ -28,6 +28,50 @@ void Application::do_begin() {
 
                 apply_audio_configuration(json);
             },
+        .is_device_started = [this]() { return _device_started; },
+        .get_endpoints = [this]() { return _device.get_endpoints(); },
+        .add_endpoint =
+            [this](const string& endpoint) {
+                ESP_LOGI(TAG, "Adding audio recipient endpoint %s from the console", endpoint.c_str());
+
+                _device.add_endpoint(endpoint);
+            },
+        .remove_endpoint =
+            [this](const string& endpoint) {
+                ESP_LOGI(TAG, "Removing audio recipient endpoint %s from the console", endpoint.c_str());
+
+                _device.remove_endpoint(endpoint);
+            },
+        .set_recording =
+            [this](bool recording) {
+                ESP_LOGI(TAG, "Setting recording to %s from the console", recording ? "true" : "false");
+
+                _device.set_recording(recording);
+            },
+        .is_recording = [this]() { return _device.is_recording(); },
+        .set_volume =
+            [this](float volume) {
+                ESP_LOGI(TAG, "Setting volume to %.2f from the console", volume);
+
+                _device.set_volume(volume);
+                return _device.get_volume();
+            },
+        .get_volume = [this]() { return _device.get_volume(); },
+        .set_dump_target = [this](const sockaddr_in* target) -> esp_err_t {
+            if (!target) {
+                _device.stop_dump();
+                return ESP_OK;
+            }
+            return _device.start_dump(*target);
+        },
+        .get_dump_target =
+            [this](sockaddr_in& target) {
+                if (!_device.is_dumping()) {
+                    return false;
+                }
+                target = _device.get_dump_target();
+                return true;
+            },
     });
 
     _controls.begin();

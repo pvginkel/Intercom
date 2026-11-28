@@ -5,6 +5,7 @@
 #include "DeviceState.h"
 #include "I2SRecordingDevice.h"
 #include "MQTTConnection.h"
+#include "Mutex.h"
 #include "Queue.h"
 
 enum class DeviceAction { Click, LongClick };
@@ -23,6 +24,8 @@ class Device {
     // tap feeds the recording device's echo canceller.
     AudioPlayer _player;
     I2SRecordingDevice _recording_device;
+    // The app's task changes the endpoints while the AFE's fetch task sends to them.
+    Mutex _endpoints_lock;
     vector<Endpoint> _remote_endpoints;
     uint8_t* _send_buffer;
     int32_t _next_packet_index{};
@@ -42,6 +45,14 @@ public:
     void set_green_led(LedAction* action);
     void add_endpoint(const string& endpoint);
     void remove_endpoint(const string& endpoint);
+    vector<string> get_endpoints();
+    float get_volume() const { return _state.volume; }
+    bool is_recording() { return _recording_device.is_recording(); }
+    // The AFE dump, for the bench's echo test (AfeDump). Not saved: off at boot.
+    esp_err_t start_dump(const sockaddr_in& target) { return _recording_device.start_dump(target); }
+    void stop_dump() { _recording_device.stop_dump(); }
+    bool is_dumping() const { return _recording_device.is_dumping(); }
+    sockaddr_in get_dump_target() { return _recording_device.get_dump_target(); }
     void set_audio_configuration(const AudioConfiguration& config);
     void on_state_changed(function<void()> func) { _state_changed.add(func); }
     cJSON* get_state();

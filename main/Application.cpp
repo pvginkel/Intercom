@@ -284,7 +284,10 @@ void Application::state_changed() {
         return;
     }
 
-    get_mqtt_connection().send_state(_device.get_state());
+    // send_state() borrows the object; it is ours to free.
+    auto state = _device.get_state();
+    get_mqtt_connection().send_state(state);
+    cJSON_Delete(state);
 }
 
 // From MQTT and from the console. The device saves the configuration and restarts.

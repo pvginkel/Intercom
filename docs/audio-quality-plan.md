@@ -69,6 +69,7 @@ State: `todo`, `doing`, `done`, `needs operator`.
   (UART0 no longer prints; nothing on the board uses it). `heap`, `tasks` (stack high-water and
   CPU), `state`, `audio [<name> <value>]` (same path as MQTT `audio_config`: writes NVS and
   reboots), `log`, `restart`. Its task: 4096 bytes, core 0, priority 1.
+- **W1b–c — done (`4132c35`).** **W1e — done** (`451bcc4`, `52f3155`).
 - **W1b AFE dump that works (L3).** Gated at runtime: off at boot, started with `dump <host:port>`
   on the console. Sends the AFE input (mic and reference, interleaved) and the AFE output, each
   with a frame index, in datagrams that fit 1472 bytes (format "ICD1", in the harness README).
@@ -83,10 +84,36 @@ State: `todo`, `doing`, `done`, `needs operator`.
   `<env-id>.home`), and reports: reference→mic delay, echo coupling, clipping, residual echo
   level over the first 2 s and afterwards, and ERLE.
 
-### W2 Baseline — todo
+### W2 Baseline — done for the defaults (2026-11-28)
 
-Current firmware settings, through W1e: one run right after boot, one after 60 s of idle, one at
-volume 0.44 and one at 0.8 (a residual that grows faster than the volume means nonlinearity).
+Today's settings (VC/VOIP, filter 4, NS on, AGC +9 dB, `microphone_gain_bits` 3), the bench
+intercom at its configured volume, `tools/echo-test` (`451bcc4`, `52f3155`). Runs in
+`/work/scratch/echo-runs/20261128T201925Z-baseline` (first speech after a boot) and
+`…T202249Z-baseline-repeat` (3 minutes later):
+
+| | after boot | 3 min later |
+|---|---|---|
+| reference→mic delay | 2.6 ms | 2.6 ms |
+| echo at the mic vs the reference | +17.8 dB | +17.9 dB |
+| speech A 0–0.5 s: residual, ERLE | −40 dBFS, 18 dB | −63 dBFS, 41 dB |
+| speech A 0.5–2 s | −59 dBFS, 37 dB | −60 dBFS, 38 dB |
+| speech A 2 s–end (mean) | −34 dBFS, 10 dB | −33 dBFS, 9 dB |
+| sweep: residual, ERLE | −24 dBFS, 5 dB | −23 dBFS, 5 dB |
+| AFE output in silence, before / after speech | −78 / −58 dBFS | −77 / −58 dBFS |
+
+What it shows:
+
+- **C3 is real**: the first half second after a boot leaks 23 dB more than the same signal three
+  minutes later. Whether it also comes back after a long idle is still to measure.
+- **The echo is 18 dB louder at the mic than the reference** (26 dB around 250 Hz, where the
+  canceller removes nothing), and after the first 2 s the residual is dominated by 100 ms bursts at
+  −13 to −15 dBFS while its median is −64 to −69 dBFS. The mic reaches full scale from volume 0.6.
+  Too much pre-AFE gain (C4) now looks like a main cause of symptom 2, beside C2: lowering
+  `microphone_gain_bits` moves up in W3.
+- **The floor in silence rises 20 dB after speech** (−78 → −58 dBFS): the AGC or comfort noise
+  (C2).
+- Echo energy past 64 ms is −26 dB, past 128 ms −37 dB: the filter length (C5) is a minor term.
+- No gaps, underruns, RX overflows or dump losses; the AFE output trails its input by 128 ms.
 
 ### W3 Echo canceller configuration (C2, C3, C5) — todo
 

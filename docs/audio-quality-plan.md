@@ -69,7 +69,29 @@ State: `todo`, `doing`, `done`, `needs operator`.
   (UART0 no longer prints; nothing on the board uses it). `heap`, `tasks` (stack high-water and
   CPU), `state`, `audio [<name> <value>]` (same path as MQTT `audio_config`: writes NVS and
   reboots), `log`, `restart`. Its task: 4096 bytes, core 0, priority 1.
-- **W1b–c — done (`4132c35`).** **W1e — done** (`451bcc4`, `52f3155`).
+- **W1b–c — done (`4132c35`).** **W1d — done (`9ac0093`).** **W1e — done** (`451bcc4`,
+  `52f3155`). Notes from building them:
+  - The dump has its own socket and a 32 KB PSRAM ring drained by its own task, so a slow send
+    never delays the feed or fetch tasks (2.3% CPU; `read_task` stays at ~72%).
+  - `afe` recreates the AFE in 36–90 ms while recording, without RX overflows or a heap change.
+    FD's own defaults turn NS and AGC off and pick another AGC; the console forces WebRTC NS/AGC
+    in both types so the two compare like for like.
+  - **The fetch task now fetches only what has been fed.** This changes the production fetch
+    path (same mic latency; the "Ringbuffer of AFE is empty" warning at a recording's end is
+    gone), so it is in the bench OTA check's scope.
+  - The endpoint list has a lock now, since the console can change it while the fetch task
+    sends to it.
+  - Memory and CPU while recording:
+
+    | | internal free | PSRAM free | `read_task` (core 1) |
+    |---|---|---|---|
+    | VC, filter 4 | 29 K | 279 K | 71% |
+    | FD, filter 4 | 91 K | 211 K | 70% |
+    | FD, filter 8 | 83 K | 101 K | 102% — does not keep up |
+
+    esp-sr panics when a create runs out of memory (FD with filter 16 rebooted the bench), so
+    `filter` is capped at 8. In VC, `filter 8` changed neither memory nor CPU: VOIP mode may
+    ignore it.
 - **W1b AFE dump that works (L3).** Gated at runtime: off at boot, started with `dump <host:port>`
   on the console. Sends the AFE input (mic and reference, interleaved) and the AFE output, each
   with a frame index, in datagrams that fit 1472 bytes (format "ICD1", in the harness README).
@@ -173,6 +195,15 @@ AFE setup anyway; `PLAYBACK_DMA_MS` 90 → 60 (`7de9c26`'s figure, not 30) with 
 After this, `origin/proposed-audio-improvements` holds nothing more to take.
 
 ### W9 Hygiene found on the way — todo
+
+- **Done (`20d0072`): a memory leak in every state change.** `Application::state_changed()`
+  never freed the state JSON, which `send_state()` only borrows: ~2.3 KB of internal RAM per
+  recording on/off, volume or playing change, since the MDM migration (`1f3d444`, 2026-06-02).
+  About 20 changes exhausted internal RAM on the bench; after the fix, 20 changes leave it
+  unchanged. If production intercoms run out of memory and reboot because of it, this is a cause
+  of C3 in daily use too (being checked against the production logs).
+- The AFE's last 16–48 ms of a recording is sent at the start of the next one: flush the AFE on
+  `start()`. This is a small onset artefact of the kind the voice-assistant project suspects.
 
 - `sys_evt` (the default event loop task) has 288 of 2304 bytes of stack left: raise
   `CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE` to 3584 before the next release. The main task had

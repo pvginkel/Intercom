@@ -42,3 +42,13 @@ preamble:
 
     Flashing and OTA upload (scripts/upload.sh, scripts/upload.ps1, tools/dev-upload) are
     CI's and a hand step from a machine with the hardware — not part of this environment.
+
+# The bench: flash, reset, serial log and console of the intercom on the operator's desk,
+# through a Chrome page holding its USB port (the kubecoder:bench skill).
+services:
+  - bench
+ports:
+  - name: bench
+    port: 3520
+    type: http
+    sslOffload: true

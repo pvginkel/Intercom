@@ -47,6 +47,12 @@ void Application::do_begin() {
         cJSON_AddStringToObject(
             json, "endpoint",
             strformat("%s:%d", get_network_connection().get_ip_address(), _udp_server.get_port()).c_str());
+
+        // Every intercom has both: "intercom" covers calls, ChatGPT conversations and the pick-up
+        // button; "pa" covers the doorbell and other broadcasts.
+        auto capabilities = cJSON_AddArrayToObject(json, "capabilities");
+        cJSON_AddItemToArray(capabilities, cJSON_CreateString("intercom"));
+        cJSON_AddItemToArray(capabilities, cJSON_CreateString("pa"));
     });
 }
 

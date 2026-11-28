@@ -40,6 +40,10 @@ Open findings below, and the work for the echo and microphone symptoms.
 - L2: `sdkconfig.defaults` no longer turns on the I2S driver's debug log.
 - L7, for the speaker: `main/AutoVolume.cpp` is gone, and the component's AutoVolume rounds.
 - O7 (R0): `get_state()` carries the player's counters in `audio_stats`.
+- L4, L5 and L8, later on 2026-11-28: `I2SRecordingDevice::start()` returns whether it started
+  the recorder; the AFE setup sets what the firmware relies on (AEC on, SE and WakeNet off, and
+  the settings in `AfeSettings`) instead of asserting esp-sr's defaults; the README points at
+  `main/board_config.h` for the pins. `microphone_gain_bits` is clamped to 16 where it applies.
 
 The same change also did these, which are not findings:
 
@@ -73,14 +77,13 @@ Not checked:
 ### Open
 
 - Q1 and Q2: the record path's microphone gain and auto-volume release.
-- L1, L4 and L5: the record path.
+- L1: the record path.
 - L3: the AFE-input dump still uses the wrong buffer names. It sends through
   `_player.send()` now.
 - L7, for the record path: `I2SRecordingDevice::scale_sample` truncates.
 - L6 and R7: `PLAYBACK_DMA_MS` in `main/Device.cpp` stays at 90 ms. The component sizes the DMA
   in time (`dma_ms`), so a try is a one-line change, and `audio_stats` counts the DMA's
   underruns. `audio_buffer_ms`, the lead, is already a setting over MQTT.
-- L8: the README's pin table.
 
 Documents:
 

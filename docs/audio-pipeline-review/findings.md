@@ -284,7 +284,7 @@ the names — this dump is exactly the tool you'll want when tuning the AEC (fin
 
 ## L4 — `I2SRecordingDevice::start()` always returns true
 
-**Status, 2026-11-28:** open.
+**Status, 2026-11-28:** closed. The README's Status says how.
 
 **Where:** `main/I2SRecordingDevice.cpp:248`.
 
@@ -293,7 +293,7 @@ the value, so it's latent.
 
 ## L5 — AFE config asserts on library defaults instead of setting them
 
-**Status, 2026-11-28:** open.
+**Status, 2026-11-28:** closed. The README's Status says how.
 
 **Where:** `main/I2SRecordingDevice.cpp:98-156`.
 
@@ -330,7 +330,7 @@ Same nit applies to the divide-by-`INT16_MAX` normalization being asymmetric —
 
 ## L8 — README pin table is stale
 
-**Status, 2026-11-28:** open.
+**Status, 2026-11-28:** closed. The README's Status says how.
 
 **Where:** `README.md` vs `main/board_config.h`.
 

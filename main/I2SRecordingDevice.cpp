@@ -143,11 +143,20 @@ esp_err_t I2SRecordingDevice::create_afe(const AfeSettings& settings) {
     }
     DEFER(afe_config_free(afe_config));
 
+    // What the firmware relies on is set rather than taken from esp-sr's defaults for the type, which an
+    // esp-sr upgrade may change (finding L5).
+
     /********** AEC(Acoustic Echo Cancellation) **********/
+    // Whether to init aec
+    afe_config->aec_init = true;
     // The mode of aec, the filter length and the nlp level: from the settings.
     // afe_config->aec_mode;
     // afe_config->aec_filter_length;
     // afe_config->aec_nlp_level;
+
+    /********** SE(Speech Enhancement, microphone array processing) **********/
+    // Whether to init se: there is one microphone.
+    afe_config->se_init = false;
 
     /********** NS(Noise Suppression) **********/
     // Whether to init ns: from the settings.
@@ -178,6 +187,8 @@ esp_err_t I2SRecordingDevice::create_afe(const AfeSettings& settings) {
     // afe_config->vad_enable_channel_trigger;
 
     /********** WakeNet(Wake Word Engine) **********/
+    // Whether to init wakenet: there is no wake word, and begin_afe() loads no models.
+    afe_config->wakenet_init = false;
     // The model name of wakenet 1
     // afe_config->wakenet_model_name;
     // The model name of wakenet 2 if has wakenet 2
@@ -395,7 +406,7 @@ bool I2SRecordingDevice::start() {
         _recording_changed.call(true);
     }
 
-    return true;
+    return result;
 }
 
 bool I2SRecordingDevice::stop() {
@@ -511,7 +522,8 @@ void I2SRecordingDevice::read_task() {
         }
 
         const auto reference_samples = reference_read / sizeof(int16_t);
-        const uint8_t microphone_gain_bits = _microphone_gain_bits;
+        // The shift below is undefined past 16 bits, and an MQTT audio_config may set any.
+        const uint8_t microphone_gain_bits = min<uint8_t>(_microphone_gain_bits, 16);
 
         auto source = (int32_t*)_read_buffer;
         uint32_t clamped = 0;

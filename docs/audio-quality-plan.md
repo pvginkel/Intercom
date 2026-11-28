@@ -137,29 +137,73 @@ What it shows:
 - Echo energy past 64 ms is −26 dB, past 128 ms −37 dB: the filter length (C5) is a minor term.
 - No gaps, underruns, RX overflows or dump losses; the AFE output trails its input by 128 ms.
 
-### W3 Echo canceller configuration (C2, C3, C5) — todo
+### W3 Echo canceller configuration (C2, C3, C5) — measured; default change todo
 
-A/B on the bench through W1d, each against W2:
+**Decided by the measurements: FD, `nlp aggr`, `filter 4` become the firmware defaults.** Not
+`veryaggr` (no consistent gain over `aggr`, more risk of chopping in double talk), and not a
+longer filter (FD with filter 8 takes 102% of core 1; the echo past 128 ms is −37 dB anyway).
+Done when that is the compiled default and the bench boots into it.
 
-1. `AFE_TYPE_FD` + `AEC_MODE_FD_HIGH_PERF`, `aec_nlp_level` AGGR, then VERYAGGR.
-2. AGC compression gain 9 → 3–6 dB, or AGC off.
-3. `aec_filter_length` 4 → 8, if the dump shows echo energy past the filter.
+The A/B, 2026-11-28 20:48–21:17 UTC, 21 runs in `/work/scratch/echo-runs/20261128T2048*` to
+`T2116*`, harness `53a2a75` (`--afe`, `--fresh`). Each cell fresh/settled: "fresh" right after
+the AFE is recreated, "settled" the run after. AFE output in dBFS; repeated runs agree within
+±1 dB; −130 is the NLP's digital silence. b = `microphone_gain_bits`.
 
-Done when the residual over the first 2 s and afterwards are both measurably lower and the chosen
-setting is the firmware default. Near-end speech quality under double talk (the operator talking
-over ChatGPT) needs the operator: with VERYAGGR it may chop.
+| | VC b3 (today) | VC b2 | VC b1 | FD b3 | FD b2 | FD b2 veryaggr | FD b2 AGC 3 | FD b2 AGC off | FD b2 AGC 3, vol 0.8 |
+|---|---|---|---|---|---|---|---|---|---|
+| speech A 0–0.5 s, mean | −34/−60 | −45/−74 | −51/−79 | −32/−57 | −38/−70 | −40/−79 | −40/−77 | −46/−79 | −38/−45 |
+| speech A 0.5–2 s, median | −67/−67 | −70/−73 | −76/−76 | −85/−72 | −85/−130 | −84/−130 | −130/−130 | −80/−130 | −65/−72 |
+| speech B 2 s–end, median | −64/−65 | −70/−72 | −78/−79 | −69/−68 | −83/−79 | −77/−72 | −93/−92 | −87/−80 | −79/−84 |
+| 2 s–end, loudest 100 ms | −14 | −18 | −24 | −14 | −17 | −17 | −22 | −26 | −18 |
+| ERLE at 250 Hz (dB) | 0 | −4 | −5 | 1 | −4 | −4 | 0 | 3 | 0 |
+| floor after speech | −58 | −65 | −72 | −57 | −63 | −62 | −68 | −70 | −69 |
+| clipped mic samples | 3 | 0 | 0 | 3/2 | 0 | 0 | 0 | 0 | 0 |
 
-### W4 Microphone gain (C4) — todo
+What it shows:
 
-If W2 shows clamped samples: `microphone_gain_bits` 3 → 2 (clips at ~108 dB SPL), with the
-`min(bits, 16)` clamp from the old branch. Win the level back with the AGC or `afe_linear_gain`,
-not with pre-AFE gain. Deployed intercoms keep their NVS value, so a changed default needs an
-`audio_config` push to each, or a one-time migration.
+- **FD with `aggr` cuts the steady residual (symptom 2) by 7–50 dB at the median**, at the same
+  gains, and the AFE's own latency drops from 96 ms to 38 ms.
+- **The loudest leaks are a nonlinearity at ~250 Hz** that no setting cancels: there the mic's
+  2nd harmonic is as loud as the fundamental, elsewhere 35–44 dB below. A rattle or the speaker
+  at its limit. This is the remaining "soft echo" once FD is in: see W11.
+- **Volume 0.8 breaks the cancelling**: +4.4 dB of volume, +46 dB of residual, harmonics up
+  6–9 dB. Nonlinearity again: W11.
+- **The start-of-call leak (symptom 1) is a fresh canceller**, −32 to −51 dBFS in the first
+  half second in every configuration, FD included. After 10 minutes idle it did not come back
+  (−72 against −78 settled). See W5.
+- **AGC 9 → 3** lowers the leaks and the floor by 5–6 dB, but only by giving everything less
+  gain, near-end speech included: not decided (W4).
+- The floor rising after speech is not the AGC (it stays with the AGC off). Unexplained, minor.
+
+Not settled by any of this (no near-end talker on the bench): double-talk chopping with `aggr`,
+the near-end level against the server's mic gate, what NS does to recognition, and whether other
+intercoms have the 250 Hz rattle.
+
+### W4 Microphone gain and AGC (C4) — todo, after W7.1
+
+`microphone_gain_bits` 3 → 2: no clipping at the bench's volume (3 samples → 0) and the echo at
+the mic from +18 to +12 dB over the reference; on a like-for-like scale the canceller does
+neither better nor worse, so this buys headroom. Bits 1 buys nothing more. With the
+`min(bits, 16)` clamp from the old branch.
+
+It lowers the near-end voice as well: the AFE output fell 2 dB with bits 2, and bits 2 with
+AGC 3 sends the voice up to 12 dB quieter than today. With the server's gate at 1500 that makes
+symptom 3 worse, so W7.1 (or GPT-Live's removal of the gate) lands first, and the operator
+checks the level by voice. AGC 9 → 3 only after that check. Deployed intercoms keep their NVS
+value, so the change is an `audio_config` push to each, or a one-time migration.
 
 ### W5 Start of call (C3) — todo
 
-After W3, check whether the first call after a boot still leaks. If it does: apply
-`audio_config` without a reboot, so a settings change does not reset the canceller.
+Measured: only a freshly created canceller leaks; idle time does not undo it. In production the
+AFE is created at boot, and intercoms boot on OTA installs and the rare fleet-wide panic (W9),
+so it is the first call after a release. Two parts:
+
+1. Apply `audio_config` without a reboot, so a settings change does not reset the canceller
+   (today it saves and calls `esp_restart()`). Fields the player owns may need esp-audio-support
+   to take a new configuration at runtime.
+2. For the first call after a boot: while the canceller is fresh, duck the AFE output during
+   far-end activity (half duplex) for its first few seconds of far-end audio. Needs a bench A/B
+   with the harness's `--fresh`, and the operator's ear for the near-end cost.
 
 ### W6 Mic RX overflow (C6) — todo, only if W1c counts any
 
@@ -193,6 +237,15 @@ L4 and L8 cherry-pick from `6e0b7b6`; L3 is W1b; L5 (asserts → assignments) wh
 AFE setup anyway; `PLAYBACK_DMA_MS` 90 → 60 (`7de9c26`'s figure, not 30) with a check of
 `audio_stats.output_underruns`, since an underrun shifts the reference for the rest of a stream.
 After this, `origin/proposed-audio-improvements` holds nothing more to take.
+
+### W11 Playback nonlinearity (symptom 2's remainder) — todo
+
+The loudest residual left with FD is the ~250 Hz nonlinearity, and volume 0.8 makes it far
+worse. In order: check the bench unit's speaker mounting for a rattle (the operator); a
+high-pass or notch in the playback path around 250 Hz, measured with the harness (the playback
+chain is in esp-audio-support, a change in esp-libs); and a cap on the playback volume where
+the cancelling holds (between the bench's configured volume and 0.8: measure the knee). Check
+the production intercoms' volumes against that cap.
 
 ### W9 Hygiene found on the way — todo
 

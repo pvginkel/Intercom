@@ -16,11 +16,16 @@ Per run, as a text table and `analysis.json`:
   burst and overall; the mic's peak and its **clipped samples** (|s| ≥ 32767).
 - **Residual echo** in the AFE output (dump) and in the mic stream (UDP 5101), in dBFS, per speech
   burst over 0–0.5 s, 0.5–2 s and 2 s–end, and over the sweep; **ERLE**, mic power over AFE-output
-  power, for the same windows.
+  power, for the same windows. The mean is energy, so one loud leak dominates it: the median 32 ms
+  frame (what is always there) and the loudest 100 ms (the leaks) stand beside it. When the stream
+  is the AFE output exactly (correlation 1), the table shows that once rather than a copy of each.
+- **The sweep by third-octave band** (in `analysis.json`; the table names the band of the lowest
+  ERLE and of the highest coupling): a log sweep visits each band in turn, so a resonance or a
+  rattle the canceller cannot follow shows as one band.
 - **Noise floor** in each silence, from 0.3 s in: mic, AFE output and stream. That is the room, as
   there is no near-end talker.
 - **Device counters**: every number in `state` outside `audio_config`, before and after, with the
-  delta; and the capture's own: stream packets missing or reordered, dump sequence gaps and missing
+  delta (`mic_clamped` should match the clipped samples); and the capture's own: stream packets missing or reordered, dump sequence gaps and missing
   frames.
 
 Levels are 20 log10(RMS / 32768). The AFE output is after the echo canceller, the noise suppressor

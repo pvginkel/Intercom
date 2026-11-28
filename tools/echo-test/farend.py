@@ -59,7 +59,10 @@ def build():
     segments = []
     position = 0
     for name, kind, samples in parts:
-        segments.append({"name": name, "kind": kind, "start": position, "end": position + len(samples)})
+        segment = {"name": name, "kind": kind, "start": position, "end": position + len(samples)}
+        if kind == "sweep":
+            segment.update({"f0": SWEEP_F0, "f1": SWEEP_F1})
+        segments.append(segment)
         position += len(samples)
     signal = np.concatenate([samples for _, _, samples in parts])
     pcm = np.clip(np.round(signal * 32767), -32768, 32767).astype(np.int16)

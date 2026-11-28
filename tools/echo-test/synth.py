@@ -141,7 +141,7 @@ def selftest():
         "erle_late_db": result["residual"]["speech_b/2s-end"]["erle_db"],
         "erle_first_db": result["residual"]["speech_b/0-0.5s"]["erle_db"],
         "mic_floor_dbfs": result["noise_floor"]["lead"]["mic"],
-        "clipped": result["clipping"]["clipped_samples"],
+        "clipped": result["clipping"]["clipped_while_played"],
         "seq_missing": result["capture"]["dump"]["sequence"]["missing"],
         "stream_missing": result["capture"]["stream"]["missing"],
     }

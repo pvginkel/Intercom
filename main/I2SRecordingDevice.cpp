@@ -251,6 +251,7 @@ esp_err_t I2SRecordingDevice::create_afe(const AfeSettings& settings) {
     _work_buffer_len = work_buffer_len;
     _afe_generation++;
     _fed_frames = 0;
+    _recording_start_frame = 0;
 
     auto guard = _lock.take();
     _afe_settings = settings;
@@ -438,6 +439,12 @@ void I2SRecordingDevice::feed_reference_samples(const int16_t* samples, size_t c
 void I2SRecordingDevice::read_task() {
     auto task_guard = _task_lock.take();
 
+    // What the AFE still holds of the previous recording is not sent (_recording_start_frame). Under
+    // the lock, so a recreate does not reset the count in between.
+    xSemaphoreTake(_afe_lock, portMAX_DELAY);
+    _recording_start_frame = _fed_frames.load();
+    xSemaphoreGive(_afe_lock);
+
     size_t work_buffer_offset = 0;
     auto smoothed_peak = 1.0f;
     auto afe_generation = _afe_generation;
@@ -575,6 +582,8 @@ void I2SRecordingDevice::forward_task() {
     // What the AFE holds back: it has a fetch chunk ready once this much more has been fed. In esp-sr
     // 2.4.6 that is a feed chunk, for VC and FD alike (measured on the bench); a time-out raises it.
     uint32_t held_back_frames = _afe_handle->get_feed_chunksize(_afe_data);
+    // Of the previous recording's tail, what this recording's fetches have dropped so far.
+    uint32_t dropped_frames = 0;
 
     while (true) {
         _afe_fed.wait();
@@ -582,6 +591,7 @@ void I2SRecordingDevice::forward_task() {
         if (_afe_request_pending) {
             recreate_afe();
             fetched_frames = 0;
+            dropped_frames = 0;
             held_back_frames = _afe_handle->get_feed_chunksize(_afe_data);
         }
 
@@ -601,9 +611,23 @@ void I2SRecordingDevice::forward_task() {
 
             const size_t frames = res->data_size / sizeof(int16_t);
             _dump.write_output(res->data, frames, fetched_frames);
-            fetched_frames += frames;
 
-            _data_available.call({(uint8_t*)res->data, (size_t)res->data_size});
+            // The frames fed before this recording started: the previous one's tail.
+            const auto stale = (int32_t)(_recording_start_frame - fetched_frames);
+            const size_t drop = stale > 0 ? min((size_t)stale, frames) : 0;
+            fetched_frames += frames;
+            dropped_frames += drop;
+
+            if (drop == frames) {
+                continue;
+            }
+            if (dropped_frames) {
+                ESP_LOGI(TAG, "Dropped the previous recording's last %" PRIu32 " ms, which the AFE held",
+                         dropped_frames * 1000 / CONFIG_DEVICE_I2S_SAMPLE_RATE);
+                dropped_frames = 0;
+            }
+
+            _data_available.call({(uint8_t*)(res->data + drop), (frames - drop) * sizeof(int16_t)});
         }
     }
 }

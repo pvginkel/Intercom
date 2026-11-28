@@ -3,10 +3,12 @@
 #include "ApplicationBase.h"
 #include "Controls.h"
 #include "Device.h"
-#include "UDPServer.h"
 
 class Application : public ApplicationBase {
-    UDPServer _udp_server;
+    // The stream comes in on this port, and the microphone goes out from it. The device advertises it as
+    // its endpoint.
+    static constexpr uint16_t UDP_PORT = 11106;
+
     Controls _controls;
     Device _device;
 

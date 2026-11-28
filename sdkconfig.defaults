@@ -17,10 +17,6 @@ CONFIG_IDF_TARGET="esp32s3"
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 CONFIG_PARTITION_TABLE_CUSTOM=y
 
-# I2S
-
-CONFIG_I2S_ENABLE_DEBUG_LOG=y
-
 # SPIRAM
 
 CONFIG_SPIRAM=y
@@ -31,8 +27,10 @@ CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 
 # CPU speed and power management
 
-CONFIG_PM_ENABLE=y
-CONFIG_PM_DFS_INIT_AUTO=y
+# No dynamic frequency scaling: the CPUs stay at 240 MHz. A scaling step stalls both cores, and the
+# echo canceller on core 1 is a real-time load (finding H4). A mains-powered intercom saves nothing
+# worth it.
+# CONFIG_PM_ENABLE is not set
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
 
 # MQTT

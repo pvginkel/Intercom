@@ -7,8 +7,7 @@
 
 LOG_TAG(Application);
 
-Application::Application()
-    : _udp_server(11106), _controls(&get_queue()), _device(get_mqtt_connection(), _udp_server, _controls) {}
+Application::Application() : _controls(&get_queue()), _device(get_mqtt_connection(), _controls, get_queue()) {}
 
 MQTTDeviceConfiguration Application::get_device_configuration() {
     auto config = ApplicationBase::get_device_configuration();
@@ -44,9 +43,8 @@ void Application::do_begin() {
         cJSON_AddNumberToObject(audio_formats_out, "sample_rate", CONFIG_DEVICE_I2S_SAMPLE_RATE);
         cJSON_AddNumberToObject(audio_formats_out, "bit_rate", CONFIG_DEVICE_I2S_BITS_PER_SAMPLE);
 
-        cJSON_AddStringToObject(
-            json, "endpoint",
-            strformat("%s:%d", get_network_connection().get_ip_address(), _udp_server.get_port()).c_str());
+        cJSON_AddStringToObject(json, "endpoint",
+                                strformat("%s:%d", get_network_connection().get_ip_address(), UDP_PORT).c_str());
 
         // Every intercom has both: "intercom" covers calls, ChatGPT conversations and the pick-up
         // button; "pa" covers the doorbell and other broadcasts.
@@ -195,10 +193,8 @@ void Application::register_mqtt_callbacks() {
 }
 
 void Application::do_network_available() {
-    _udp_server.begin();
-
     _device.on_state_changed([this]() { state_changed(); });
-    _device.begin();
+    _device.begin(UDP_PORT);
 }
 
 void Application::do_ready() {

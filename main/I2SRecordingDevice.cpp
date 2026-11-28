@@ -6,7 +6,7 @@
 
 LOG_TAG(I2SRecordingDevice);
 
-I2SRecordingDevice::I2SRecordingDevice(UDPServer& udp_server) : _udp_server(udp_server) {
+I2SRecordingDevice::I2SRecordingDevice(AudioPlayer& player) : _player(player) {
 #ifdef CONFIG_DEVICE_DUMP_AFE_INPUT
     parse_endpoint(&_dump_target, CONFIG_DEVICE_DUMP_AFE_INPUT_TARGET);
 #endif
@@ -278,11 +278,12 @@ void I2SRecordingDevice::reset_feed_buffer() {
     _feed_buffer.reset();
 }
 
-void I2SRecordingDevice::feed_reference_samples(int64_t time, uint8_t* buffer, size_t len) {
+void I2SRecordingDevice::feed_reference_samples(const int16_t* samples, size_t count, int64_t time_us) {
     auto guard = _lock.take();
 
-    _feed_buffer.write(buffer, len);
-    _feed_buffer_end_time = time + SAMPLES_TO_US(len / sizeof(int16_t));
+    // The ring buffer counts bytes, the tap samples.
+    _feed_buffer.write((void*)samples, count * sizeof(int16_t));
+    _feed_buffer_end_time = time_us + SAMPLES_TO_US(count);
 }
 
 void I2SRecordingDevice::read_task() {
@@ -375,7 +376,7 @@ void I2SRecordingDevice::read_task() {
                 work_buffer_offset = 0;
 
 #ifdef CONFIG_DEVICE_DUMP_AFE_INPUT
-                _udp_server.send((sockaddr*)&_dump_target, sizeof(_dump_target), feed_buffer, feed_buffer_len);
+                _player.send(_dump_target, feed_buffer, feed_buffer_len);
 #endif
             }
         }

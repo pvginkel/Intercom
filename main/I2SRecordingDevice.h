@@ -3,18 +3,18 @@
 #include <atomic>
 
 #include "AudioConfiguration.h"
+#include "AudioPlayer.h"
 #include "Callback.h"
 #include "Mutex.h"
 #include "RingBuffer.h"
 #include "Signal.h"
 #include "Span.h"
-#include "UDPServer.h"
 #include "driver/i2s_std.h"
 #include "esp_afe_sr_iface.h"
 #include "esp_afe_sr_models.h"
 
 class I2SRecordingDevice {
-    UDPServer &_udp_server;
+    AudioPlayer &_player;
     i2s_chan_handle_t _chan;
     srmodel_list_t *_models;
     const esp_afe_sr_iface_t *_afe_handle;
@@ -41,7 +41,7 @@ class I2SRecordingDevice {
 #endif
 
 public:
-    I2SRecordingDevice(UDPServer &udp_server);
+    I2SRecordingDevice(AudioPlayer &player);
 
     void begin(const AudioConfiguration &audio_config);
     void on_recording_changed(function<void(bool)> func) { _recording_changed.add(func); }
@@ -49,8 +49,10 @@ public:
     bool start();
     bool stop();
     void on_data_available(function<void(Span<uint8_t>)> func) { _data_available.add(func); }
+    // The echo canceller's reference, from the player's played-samples tap (I2SOutputTap), on the
+    // output's task: what plays from `time_us` on, and a reset when the output starts or stops.
     void reset_feed_buffer();
-    void feed_reference_samples(int64_t time, uint8_t *buffer, size_t len);
+    void feed_reference_samples(const int16_t *samples, size_t count, int64_t time_us);
 
 private:
     void read_task();

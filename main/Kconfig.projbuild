@@ -21,10 +21,6 @@ menu "Device Configuration"
         int "I2S bits per sample"
         default 16
 
-    config DEVICE_AUDIO_CHUNK_MS
-        int "Audio chunk size in ms"
-        default 20
-
     config DEVICE_DUMP_AFE_INPUT
         bool "Dump AFE input to an UDP endpoint"
         

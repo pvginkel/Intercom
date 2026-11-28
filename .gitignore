@@ -1,4 +1,5 @@
 /build
+/build-audio-test
 /managed_components
 /sdkconfig.old
 /sdkconfig

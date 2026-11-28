@@ -26,6 +26,7 @@ set(
     ../esp-libs/esp-network-support/sdkconfig.defaults
     ../esp-libs/esp-mqtt-support/sdkconfig.defaults
     ../esp-libs/esp-light-algorithms/sdkconfig.defaults
+    ../esp-libs/esp-audio-support/sdkconfig.defaults
     sdkconfig.defaults
 )
 

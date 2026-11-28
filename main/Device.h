@@ -1,11 +1,11 @@
 #pragma once
 
+#include "AudioPlayer.h"
 #include "Controls.h"
 #include "DeviceState.h"
-#include "I2SPlaybackDevice.h"
 #include "I2SRecordingDevice.h"
 #include "MQTTConnection.h"
-#include "UDPServer.h"
+#include "Queue.h"
 
 enum class DeviceAction { Click, LongClick };
 
@@ -16,20 +16,24 @@ class Device {
     };
 
     MQTTConnection& _mqtt_connection;
-    UDPServer& _udp_server;
     Controls& _controls;
+    Queue& _queue;
     DeviceState _state;
+    // The speaker: esp-audio-support's player. Its port also sends the microphone, and its played-samples
+    // tap feeds the recording device's echo canceller.
+    AudioPlayer _player;
     I2SRecordingDevice _recording_device;
-    I2SPlaybackDevice _playback_device;
     vector<Endpoint> _remote_endpoints;
     uint8_t* _send_buffer;
     int32_t _next_packet_index{};
     Callback<void> _state_changed;
 
 public:
-    Device(MQTTConnection& mqtt_connection, UDPServer& udp_server, Controls& controls);
+    Device(MQTTConnection& mqtt_connection, Controls& controls, Queue& queue);
 
-    void begin();
+    // Once the network is up: starts the recording device and the player, and opens `udp_port`, which
+    // the stream comes in on and the microphone goes out from.
+    void begin(uint16_t udp_port);
     void identify();
     void set_volume(float volume);
     void set_enabled(bool enabled);
@@ -43,6 +47,8 @@ public:
     cJSON* get_state();
 
 private:
+    void begin_player(uint16_t udp_port);
+    void update_playing();
     void send_action(DeviceAction action);
     void state_changed();
     void load_state();

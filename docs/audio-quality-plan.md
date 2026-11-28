@@ -200,8 +200,15 @@ After this, `origin/proposed-audio-improvements` holds nothing more to take.
   never freed the state JSON, which `send_state()` only borrows: ~2.3 KB of internal RAM per
   recording on/off, volume or playing change, since the MDM migration (`1f3d444`, 2026-06-02).
   About 20 changes exhausted internal RAM on the bench; after the fix, 20 changes leave it
-  unchanged. If production intercoms run out of memory and reboot because of it, this is a cause
-  of C3 in daily use too (being checked against the production logs).
+  unchanged. Production shows no reboots from it: IoT Support's forwarded device logs
+  (Elasticsearch `logstash-http-*`, field `entity_id`) for 15–28 Nov show the six production
+  intercoms up for days at a time, rebooting together on OTA installs (a burst on 27–28 Nov) and
+  in two fleet-wide PANICs (15 Nov 00:16, 22 Nov 04:33, the same second on every device), and no
+  out-of-memory line. So in daily use C3 hits the first call after an OTA install, which on
+  2026-11-28, a day of several releases, was often.
+- The two fleet-wide PANICs have an unknown cause: the panic output is not forwarded, only the
+  next boot's `ESP_RST_PANIC`. A common trigger (Wi-Fi, the broker) is likely. Worth a core dump
+  to flash, reported at the next boot, so the next one can be decoded.
 - The AFE's last 16–48 ms of a recording is sent at the start of the next one: flush the AFE on
   `start()`. This is a small onset artefact of the kind the voice-assistant project suspects.
 

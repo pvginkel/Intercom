@@ -52,3 +52,13 @@ ports:
     port: 3520
     type: http
     sslOffload: true
+  # The echo test's receivers: the bench intercom sends its microphone stream and its AFE-input
+  # dump here. The LAN cannot route to the pod network (a Calico VXLAN overlay), so the intercom
+  # reaches the pod only on the environment's load-balancer address, <env-id>.home, on these
+  # published ports (the same arrangement as IntercomServer's IntercomTestWeb).
+  - name: echo-mic
+    port: 5101
+    type: udp
+  - name: echo-dump
+    port: 5102
+    type: udp

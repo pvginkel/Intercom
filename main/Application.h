@@ -2,6 +2,7 @@
 
 #include "ApplicationBase.h"
 #include "Controls.h"
+#include "DebugConsole.h"
 #include "Device.h"
 
 class Application : public ApplicationBase {
@@ -11,6 +12,9 @@ class Application : public ApplicationBase {
 
     Controls _controls;
     Device _device;
+    DebugConsole _console;
+    // Set on the app's task once the device has started, when the network is up.
+    bool _device_started{};
 
 public:
     Application();
@@ -26,6 +30,7 @@ protected:
 private:
     void state_changed();
     void register_mqtt_callbacks();
+    void apply_audio_configuration(const string& json);
     bool parse_audio_configuration(const string& json, AudioConfiguration& config);
     LedAction* parse_led_action(const string& data);
 };

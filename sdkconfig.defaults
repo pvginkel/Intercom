@@ -10,6 +10,21 @@ CONFIG_MQTT_USE_CORE_1=y
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144
 CONFIG_MAIN_TASK_STACK_SIZE=6144
 
+# Console
+
+# The native USB (USB-Serial-JTAG) is the primary console: the debug console (main/DebugConsole.cpp)
+# reads its lines from it. It is the one serial port the board brings out; the module's UART0 TX and
+# RX pads are not connected on the main board, and UART0 no longer prints. Without a USB host, as on
+# an intercom in the wall, a write to it returns at once.
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+
+# The debug console's `tasks`: each task's stack high-water mark from the trace facility, which the
+# run-time stats select, and its CPU time from the stats. The stats read the esp_timer at every
+# context switch, and each task carries a run-time counter. The core ID only adds a field to what
+# uxTaskGetSystemState() returns.
+CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y
+CONFIG_FREERTOS_VTASKLIST_INCLUDE_COREID=y
+
 CONFIG_IDF_TARGET="esp32s3"
 
 # Setup flash

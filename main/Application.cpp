@@ -7,7 +7,8 @@
 
 LOG_TAG(Application);
 
-Application::Application() : _controls(&get_queue()), _device(get_mqtt_connection(), _controls, get_queue()) {}
+Application::Application()
+    : _controls(&get_queue()), _device(get_mqtt_connection(), _controls, get_queue()), _console(get_queue()) {}
 
 MQTTDeviceConfiguration Application::get_device_configuration() {
     auto config = ApplicationBase::get_device_configuration();
@@ -18,6 +19,17 @@ MQTTDeviceConfiguration Application::get_device_configuration() {
 int8_t Application::get_wifi_max_tx_power() { return BOARD_WIFI_MAX_TX_POWER; }
 
 void Application::do_begin() {
+    // First, so that it answers during the rest of the boot. Its task does the work.
+    _console.begin({
+        .get_state = [this]() -> cJSON* { return _device_started ? _device.get_state() : nullptr; },
+        .apply_audio_configuration =
+            [this](const string& json) {
+                ESP_LOGI(TAG, "Audio configuration from the console %s", json.c_str());
+
+                apply_audio_configuration(json);
+            },
+    });
+
     _controls.begin();
 
     _controls.set_red_runner(new LedFadeRunner(0, 0, 500));
@@ -183,18 +195,14 @@ void Application::register_mqtt_callbacks() {
     get_mqtt_connection().register_callback("audio_config", [this](const string& value) {
         ESP_LOGI(TAG, "Received audio configuration %s", value.c_str());
 
-        AudioConfiguration config;
-        if (parse_audio_configuration(value, config)) {
-            _device.set_audio_configuration(config);
-        } else {
-            ESP_LOGE(TAG, "Failed to parse audio configuration");
-        }
+        apply_audio_configuration(value);
     });
 }
 
 void Application::do_network_available() {
     _device.on_state_changed([this]() { state_changed(); });
     _device.begin(UDP_PORT);
+    _device_started = true;
 }
 
 void Application::do_ready() {
@@ -211,6 +219,16 @@ void Application::state_changed() {
     }
 
     get_mqtt_connection().send_state(_device.get_state());
+}
+
+// From MQTT and from the console. The device saves the configuration and restarts.
+void Application::apply_audio_configuration(const string& json) {
+    AudioConfiguration config;
+    if (parse_audio_configuration(json, config)) {
+        _device.set_audio_configuration(config);
+    } else {
+        ESP_LOGE(TAG, "Failed to parse audio configuration");
+    }
 }
 
 bool Application::parse_audio_configuration(const string& json, AudioConfiguration& config) {

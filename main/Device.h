@@ -53,6 +53,9 @@ public:
     void stop_dump() { _recording_device.stop_dump(); }
     bool is_dumping() const { return _recording_device.is_dumping(); }
     sockaddr_in get_dump_target() { return _recording_device.get_dump_target(); }
+    // The AFE's settings and the pre-AFE gain, for the bench: at runtime only, not saved. From any task
+    // but the audio ones (I2SRecordingDevice).
+    I2SRecordingDevice& get_recording_device() { return _recording_device; }
     void set_audio_configuration(const AudioConfiguration& config);
     void on_state_changed(function<void()> func) { _state_changed.add(func); }
     cJSON* get_state();

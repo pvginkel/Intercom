@@ -72,6 +72,28 @@ void Application::do_begin() {
                 target = _device.get_dump_target();
                 return true;
             },
+        .get_afe_settings =
+            [this](AfeSettings& settings, uint8_t& microphone_gain_bits) {
+                auto& recording_device = _device.get_recording_device();
+                if (!recording_device.is_begun()) {
+                    return ESP_ERR_INVALID_STATE;
+                }
+                settings = recording_device.get_afe_settings();
+                microphone_gain_bits = recording_device.get_microphone_gain_bits();
+                return ESP_OK;
+            },
+        .set_afe_settings =
+            [this](const AfeSettings& settings) {
+                ESP_LOGI(TAG, "Recreating the AFE from the console");
+
+                return _device.get_recording_device().set_afe_settings(settings);
+            },
+        .set_microphone_gain_bits =
+            [this](uint8_t bits) {
+                ESP_LOGI(TAG, "Setting the microphone gain to %d bits from the console, until the next boot", bits);
+
+                _device.get_recording_device().set_microphone_gain_bits(bits);
+            },
     });
 
     _controls.begin();

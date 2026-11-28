@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "AfeSettings.h"
 #include "Queue.h"
 #include "cJSON.h"
 #include "lwip/sockets.h"
@@ -40,6 +41,12 @@ public:
         std::function<esp_err_t(const sockaddr_in* target)> set_dump_target;
         // False while it is off.
         std::function<bool(sockaddr_in& target)> get_dump_target;
+
+        // On the console's task: the AFE's settings, and the gain before it. Setting them recreates the
+        // AFE and waits for it. They fail with ESP_ERR_INVALID_STATE until the device has started.
+        std::function<esp_err_t(AfeSettings& settings, uint8_t& microphone_gain_bits)> get_afe_settings;
+        std::function<esp_err_t(const AfeSettings& settings)> set_afe_settings;
+        std::function<void(uint8_t bits)> set_microphone_gain_bits;
     };
 
 private:
@@ -75,4 +82,5 @@ private:
     int recording_command(int argc, char** argv);
     int volume_command(int argc, char** argv);
     int dump_command(int argc, char** argv);
+    int afe_command(int argc, char** argv);
 };

@@ -74,25 +74,74 @@ sockaddr_in AfeDump::get_target() {
     return _target;
 }
 
-void AfeDump::write(Kind kind, const int16_t* samples, size_t frames, uint8_t channels) {
+// The input's stream for the running dump, which starts at frame 0.
+uint32_t AfeDump::input_generation() {
+    const uint32_t generation = _generation;
+
+    if (generation && _input_generation != generation) {
+        _input_generation = generation;
+        _input_next_frame = 0;
+    }
+
+    return generation;
+}
+
+void AfeDump::write_input(const int16_t* samples, size_t frames, uint32_t afe_frame) {
+    const auto generation = input_generation();
+    if (!generation) {
+        return;
+    }
+
+    const auto first_frame = _input_next_frame;
+    _input_next_frame += frames;
+
+    // What the output adds to the AFE's frame number to get the input frame it came from.
+    _output_offset = (uint64_t)generation << 32 | (uint32_t)(first_frame - afe_frame);
+
+    enqueue(Kind::Input, generation, first_frame, samples, frames, 2);
+}
+
+void AfeDump::skip_input(size_t frames) {
+    if (input_generation()) {
+        _input_next_frame += frames;
+    }
+}
+
+void AfeDump::write_output(const int16_t* samples, size_t frames, uint32_t afe_frame) {
     const uint32_t generation = _generation;
     if (!generation) {
         return;
     }
 
-    auto& stream = _streams[(int)kind];
-    if (stream.generation != generation) {
-        stream.generation = generation;
-        stream.next_frame = 0;
+    // Before any input of this dump, the output came from input before it.
+    const uint64_t output_offset = _output_offset;
+    if ((uint32_t)(output_offset >> 32) != generation) {
+        return;
     }
 
+    auto first_frame = (int64_t)afe_frame + (int32_t)(uint32_t)output_offset;
+
+    // The part from input before the dump is left out.
+    if (first_frame < 0) {
+        const auto before = (size_t)-first_frame;
+        if (before >= frames) {
+            return;
+        }
+        samples += before;
+        frames -= before;
+        first_frame = 0;
+    }
+
+    enqueue(Kind::Output, generation, (uint32_t)first_frame, samples, frames, 1);
+}
+
+void AfeDump::enqueue(Kind kind, uint32_t generation, uint32_t first_frame, const int16_t* samples, size_t frames,
+                      uint8_t channels) {
     const size_t frame_bytes = channels * sizeof(int16_t);
     const size_t max_frames = (MAX_DATAGRAM - HEADER_BYTES) / frame_bytes;
 
-    for (size_t offset = 0; offset < frames; offset += max_frames) {
+    for (size_t offset = 0; offset < frames; offset += max_frames, first_frame += max_frames) {
         const auto count = min(max_frames, frames - offset);
-        const auto first_frame = stream.next_frame;
-        stream.next_frame += count;
 
         void* item;
         if (xRingbufferSendAcquire(_ring, &item, ITEM_PREFIX_BYTES + HEADER_BYTES + count * frame_bytes, 0) != pdTRUE) {

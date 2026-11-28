@@ -165,6 +165,17 @@ esp_err_t DebugConsole::setup() {
             .func_w_context = call_command<&DebugConsole::dump_command>,
             .context = this,
         },
+        {
+            .command = "afe",
+            .help = "Without arguments, the AFE's settings. With a setting, changes it until the next boot, with "
+                    "no NVS write, and recreates the AFE, also while recording: type vc|fd, nlp "
+                    "normal|aggr|veryaggr, filter <1..8>, ns on|off, agc on|off, agc_gain <0..90 dB>, agc_target "
+                    "<0..31, -dBFS>, linear_gain <0.1..10>; mic_gain_bits <0..16> changes the gain before the "
+                    "AFE, with no recreate. reset recreates it as it is, with a fresh echo canceller",
+            .hint = "[reset|<setting> <value>]",
+            .func_w_context = call_command<&DebugConsole::afe_command>,
+            .context = this,
+        },
     };
 
     for (const auto& command : commands) {
@@ -667,4 +678,65 @@ int DebugConsole::dump_command(int argc, char** argv) {
     })
                ? 0
                : 1;
+}
+
+int DebugConsole::afe_command(int argc, char** argv) {
+    AfeSettings settings;
+    uint8_t microphone_gain_bits;
+    if (_handlers.get_afe_settings(settings, microphone_gain_bits) != ESP_OK) {
+        printf("The device has not started yet; it starts once the network is up\n");
+        return 1;
+    }
+
+    const auto print = [](const AfeSettings& settings, uint8_t microphone_gain_bits) {
+        fputs(settings.format().c_str(), stdout);
+        printf("mic_gain_bits %d\n", microphone_gain_bits);
+    };
+
+    if (argc == 1) {
+        print(settings, microphone_gain_bits);
+        return 0;
+    }
+
+    if (argc == 3 && !strcmp(argv[1], "mic_gain_bits")) {
+        char* end;
+        const auto bits = strtol(argv[2], &end, 10);
+        if (end == argv[2] || *end || bits < 0 || bits > 16) {
+            printf("mic_gain_bits takes 0 to 16\n");
+            return 1;
+        }
+
+        _handlers.set_microphone_gain_bits((uint8_t)bits);
+        print(settings, (uint8_t)bits);
+        return 0;
+    }
+
+    // reset recreates it with the settings it has.
+    if (argc == 3) {
+        std::string error;
+        if (!settings.set(argv[1], argv[2], error)) {
+            printf("%s\n", error.c_str());
+            return 1;
+        }
+    } else if (argc != 2 || strcmp(argv[1], "reset")) {
+        printf("Usage: afe [reset|<setting> <value>], the settings being %s and mic_gain_bits <0..16>\n",
+               AfeSettings::USAGE);
+        return 1;
+    }
+
+    const auto start = esp_timer_get_time();
+    const auto err = _handlers.set_afe_settings(settings);
+    if (err != ESP_OK) {
+        if (err == ESP_ERR_TIMEOUT) {
+            printf("The AFE was not recreated in time; it still may be\n");
+        } else {
+            printf("Cannot recreate the AFE: %s. It has the settings it had\n", esp_err_to_name(err));
+        }
+        return 1;
+    }
+
+    printf("Recreated the AFE in %d ms; the log has its pipeline\n", (int)((esp_timer_get_time() - start) / 1000));
+    print(settings, microphone_gain_bits);
+
+    return 0;
 }

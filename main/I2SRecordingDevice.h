@@ -3,6 +3,7 @@
 #include <atomic>
 
 #include "AfeDump.h"
+#include "AfeSettings.h"
 #include "AudioConfiguration.h"
 #include "AudioPlayer.h"
 #include "Callback.h"
@@ -29,8 +30,23 @@ struct RecordingStats {
 class I2SRecordingDevice {
     i2s_chan_handle_t _chan;
     srmodel_list_t *_models;
+    // The AFE, which the fetch's task recreates when its settings change. The read task feeds it and
+    // fills the work buffer under _afe_lock, which the recreate holds.
     const esp_afe_sr_iface_t *_afe_handle;
     esp_afe_sr_data_t *_afe_data;
+    SemaphoreHandle_t _afe_lock{};
+    AfeSettings _afe_settings{};
+    // +1 per recreate, so the read task starts its chunk over.
+    uint32_t _afe_generation{};
+    // The frames fed to this AFE. The fetch's task fetches only what they made.
+    atomic<uint32_t> _fed_frames{};
+    // A feed, or a recreate to do, for the fetch's task.
+    Signal _afe_fed;
+    // A recreate the fetch's task is to do, under _lock.
+    struct AfeRequest;
+    shared_ptr<AfeRequest> _afe_request;
+    atomic<bool> _afe_request_pending{};
+    atomic<bool> _begun{};
     atomic<bool> _recording{};
     Callback<bool> _recording_changed;
     Mutex _task_lock;
@@ -39,12 +55,14 @@ class I2SRecordingDevice {
     Callback<Span<uint8_t>> _data_available;
     RingBuffer _feed_buffer;
     int64_t _feed_buffer_end_time{};
-    int16_t *_work_buffer;
-    size_t _work_buffer_len;
+    int16_t *_work_buffer{};
+    size_t _work_buffer_len{};
+    size_t _work_buffer_capacity{};
     int16_t *_reference_buffer;
     void *_read_buffer;
     size_t _read_buffer_len;
-    uint8_t _microphone_gain_bits;
+    // From the audio configuration, or the console's runtime override.
+    atomic<uint8_t> _microphone_gain_bits;
     bool _auto_volume_enabled;
     float _smoothing_factor;
     bool _enable_audio_processing;
@@ -72,10 +90,22 @@ public:
     sockaddr_in get_dump_target() { return _dump.get_target(); }
     RecordingStats get_stats() const;
 
+    // The AFE's settings and the pre-AFE gain, for the bench (the console's afe command): at runtime
+    // only, not saved. From any task but the audio ones, once begun.
+    AfeSettings get_afe_settings();
+    // Recreates the AFE with `settings`, which may equal the current ones for a fresh echo canceller,
+    // and waits for it. On a failure the AFE is recreated with the settings it had.
+    esp_err_t set_afe_settings(const AfeSettings &settings);
+    uint8_t get_microphone_gain_bits() const { return _microphone_gain_bits; }
+    void set_microphone_gain_bits(uint8_t bits) { _microphone_gain_bits = bits; }
+    bool is_begun() const { return _begun; }
+
 private:
     void read_task();
     void forward_task();
     void begin_i2s();
     void begin_afe();
+    esp_err_t create_afe(const AfeSettings &settings);
+    void recreate_afe();
     int32_t scale_sample(int32_t sample, float &smoothed_peak);
 };

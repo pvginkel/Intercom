@@ -18,8 +18,10 @@
 //   4-7    uint32 LE, the datagram's sequence number: one counter over both kinds, +1 per datagram
 //          sent, from 0 at start(). A gap is a datagram the network lost.
 //   8-11   uint32 LE, the index of its first frame within its kind's stream: frames since start(),
-//          a frame being one sample per channel at 16 kHz. Every frame counts, sent or dropped, so a
-//          gap here is a datagram lost anywhere, on the device (dropped()) or on the network.
+//          a frame being one sample per channel at 16 kHz. An output frame takes the index of the input
+//          frame it came from, so the two line up. Every frame counts, sent or dropped, so a gap here
+//          is a datagram lost anywhere, on the device (dropped()) or on the network, or input that was
+//          read but not fed to the AFE, as while it is recreated.
 //   12     kind: 0 the AFE's input, 1 its output
 //   13     channel count: 2 for the input, the microphone and the reference interleaved, as fed to
 //          the AFE; 1 for the output, the AFE's fetch result before anything after the AFE touches it
@@ -41,12 +43,6 @@ public:
     static constexpr size_t HEADER_BYTES = 16;
 
 private:
-    // What one kind's writer keeps: which dump its frame counter belongs to.
-    struct Stream {
-        uint32_t generation;
-        uint32_t next_frame;
-    };
-
     RingbufHandle_t _ring{};
     TaskHandle_t _task{};
     int _socket{-1};
@@ -57,8 +53,12 @@ private:
     // The target, under the lock. start() sets it before the generation.
     Mutex _lock;
     sockaddr_in _target{};
-    // One writer each: the feed's task for the input, the fetch's for the output.
-    Stream _streams[2]{};
+    // The feed's task's: the dump its input frame counter belongs to.
+    uint32_t _input_generation{};
+    uint32_t _input_next_frame{};
+    // From the feed's task to the fetch's: what turns the AFE's frame number into the input's, with the
+    // dump it belongs to in the top half.
+    std::atomic<uint64_t> _output_offset{};
     // The sender's: the dump its sequence counter belongs to.
     uint32_t _sent_generation{};
     uint32_t _sequence{};
@@ -74,13 +74,22 @@ public:
     bool is_started() const { return _generation != 0; }
     sockaddr_in get_target();
 
-    // From the feed's or the fetch's task, one task per kind: `frames` frames of `channels` samples.
-    // It never waits.
-    void write(Kind kind, const int16_t* samples, size_t frames, uint8_t channels);
+    // None of the writes waits.
+    //
+    // From the feed's task: `frames` frames of the microphone and the reference, interleaved, the first
+    // of them the AFE's `afe_frame`th since it was created.
+    void write_input(const int16_t* samples, size_t frames, uint32_t afe_frame);
+    // From the feed's task: frames read but not fed, as while the AFE is recreated: the gap shows.
+    void skip_input(size_t frames);
+    // From the fetch's task: the AFE's output from its `afe_frame`th frame since it was created.
+    void write_output(const int16_t* samples, size_t frames, uint32_t afe_frame);
 
     Stats get_stats() const { return {.sent = _sent, .dropped = _dropped}; }
 
 private:
+    uint32_t input_generation();
+    void enqueue(Kind kind, uint32_t generation, uint32_t first_frame, const int16_t* samples, size_t frames,
+                 uint8_t channels);
     void send_task();
     bool send(const uint8_t* datagram, size_t length, const sockaddr_in& target);
 };

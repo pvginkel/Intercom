@@ -1,7 +1,11 @@
 # Audio pipeline overview
 
-This document describes how audio actually flows through the firmware, as implemented today.
-It is the reference for the findings in [findings.md](findings.md).
+This document describes how audio actually flows through the firmware. It is the reference for
+the findings in [findings.md](findings.md), which refer to the reviewed tree (`4b77e9c`).
+
+Since 2026-11-28 the playback path is esp-libs' `esp-audio-support` component, and this document
+describes it as it is now. The findings that change closed are listed in the review's
+[README](README.md#status).
 
 ## Hardware
 
@@ -22,7 +26,7 @@ flowchart LR
     RT -->|"16-bit mic + reference\ninterleaved stereo"| AFE[esp-sr AFE\nAEC + NS + AGC\ncore 1]
     AFE -->|processed mono| FT[forward_task\ncore 0, prio 5]
     FT -->|"UDP packets\n(4-byte seq + PCM)"| NET[remote endpoints]
-    PB[write_task\nplayback] -->|reference samples\n+ timestamps| FB[(feed ring buffer\n2 × audio_buffer_ms)]
+    PB[i2s_output task\nplayed-samples tap] -->|reference samples\n+ timestamps| FB[(feed ring buffer\n2 × audio_buffer_ms)]
     FB --> RT
 ```
 
@@ -50,10 +54,11 @@ flowchart LR
 
 This is the subtlest part of the design and it is fundamentally sound:
 
-- `write_task` computes the wall-clock time (`esp_timer`) at which each playback chunk
-  will actually come out of the DAC (channel-enable time + preloaded samples), and pushes
-  the post-volume samples plus that timestamp into a ring buffer
-  (`feed_reference_samples`).
+- The player's output task computes the wall-clock time (`esp_timer`) at which each
+  playback block will actually come out of the DAC (channel-enable time + preloaded
+  samples). Its played-samples tap hands the post-volume samples plus that timestamp to
+  `feed_reference_samples`, which pushes them into a ring buffer. The tap's reset, when
+  the output starts or stops, goes to `reset_feed_buffer`.
 - `read_task` anchors its own wall-clock time at `i2s_channel_enable()` and advances it
   by exact sample counts. On every chunk it aligns the head of the reference ring buffer
   with the current recording time (skipping stale samples) and interleaves the matching
@@ -64,35 +69,47 @@ This is the subtlest part of the design and it is fundamentally sound:
 
 ## Playback path (network → speaker)
 
+The playback path is esp-libs' `esp-audio-support`: an `AudioPlayer` with its
+`StreamBuffer`, `AutoVolume` and `Gain`, out on an `I2SOutput`, in on a `UDPReceiver`.
+`Device::begin_player()` configures it from the audio configuration. The component's
+README documents it in full.
+
 ```mermaid
 flowchart LR
-    NET[UDP packets] --> US[udp_server task\ncore 0, prio 5]
-    US -->|add_samples| MIX[(AudioMixer\nring 2 × audio_buffer_ms\nper-source write offsets)]
-    MIX -->|20 ms chunks| WT[write_task\ncore 0, prio 5]
-    WT -->|AutoVolume AGC\n+ limiter| I2S[I2S_NUM_0\nDMA → speaker]
-    WT -->|reference + time| REC[recording device]
+    NET[UDP packets] --> UR[udp_receiver task\nprio 8]
+    UR -->|push| SB[(StreamBuffer\nring of audio_buffer_ms + 800 ms\nin PSRAM, a stream per source)]
+    SB -->|20 ms blocks| OT[i2s_output task\nprio 7]
+    OT -->|AutoVolume, then Gain| I2S[I2S_NUM_0\nDMA → speaker]
+    OT -->|tap: samples + time| REC[recording device]
 ```
 
-1. Any UDP packet arriving on port 11106 starts playback if not already playing, then is
-   appended to the `AudioMixer`.
-2. The mixer is a zero-initialized ring buffer of `2 × audio_buffer_ms` (default 2 × 200 ms).
-   Each source (IP:port) gets its own write offset. A **new** source starts writing
-   `audio_buffer_ms` (200 ms) ahead of the read position — this lead is the jitter buffer.
-   Multiple simultaneous sources are summed with clamping ("party line" mixing).
-3. The 4-byte packet counter is only used to drop stale/duplicate packets
-   (`index < last seen`). Packets are otherwise appended back-to-back at the source's
-   write offset — sequence gaps are *not* reconstructed (finding H2).
-4. `write_task` preloads the I2S DMA buffers with silence (~90 ms at defaults), enables
-   the channel, then pulls 20 ms chunks (`CONFIG_DEVICE_AUDIO_CHUNK_MS`) from the mixer,
-   paced by the blocking `i2s_channel_write()`.
-5. Each chunk passes through `AutoVolume` (when enabled): block RMS detector → soft-knee
-   downward gain toward `playback_target_db` (default −14 dBFS) with attack/hold/release,
-   plus the static volume offset (−30…−8 dB mapped from the 0–1 volume) and a hard
-   limiter at −0.1 dBFS. The processed chunk is also fed to the recording device as the
-   AEC reference.
-6. When the mixer runs dry (every source's write offset has fallen behind the read
-   offset) playback stops entirely; the next packet restarts it from scratch, including
-   the DMA silence preload and the 200 ms jitter lead (finding H3).
+1. `AudioPlayer::listen()` turns Wi-Fi modem power save off and opens port 11106. The
+   microphone goes out from the same socket (`Device::send_audio()` through
+   `AudioPlayer::send()`), because IntercomServer takes it only from the endpoint the
+   device advertises.
+2. A stream's first packet starts the output. The `StreamBuffer` places it
+   `audio_buffer_ms` (the lead, 200 ms) ahead of the read position, and each later packet
+   where its counter puts it. A lost packet plays as silence in its place, and a late one
+   fills its place if it comes in time. A jump in the counter bigger than the ring starts
+   a new stream. Each source (IP:port) has a stream of its own, and the streams mix by
+   adding, saturating.
+3. The output's task preloads the DMA with silence (6 buffers of 240 frames, 90 ms),
+   enables the channel, then writes 20 ms blocks, paced by the blocking
+   `i2s_channel_write()`.
+4. Each block goes through `AutoVolume` when `playback_auto_volume_enabled` is on: block
+   RMS detector → soft-knee downward gain toward `playback_target_db` (default −14 dBFS)
+   with attack/hold/release, ramped across the block, and a limiter at −0.1 dBFS. Then
+   `Gain` applies the volume, mapped from 0–1 onto `volume_scale_low` to
+   `volume_scale_high` (−30…−8 dB). 0 mutes. The volume applies with AutoVolume off too.
+5. The played-samples tap hands each block, as it is written, to the recording device as
+   the AEC reference.
+6. A stream that runs dry plays silence for a 500 ms grace while it waits for its next
+   packet. A packet within the grace resumes the stream, the lead ahead, and counts an
+   underrun. After the grace the stream has ended: the DMA drains and the channel stops.
+7. The output's start and stop change `playing`, which goes to Home Assistant from the
+   app's task. The state also carries `audio_stats`, the player's counters since boot:
+   packets, gaps filled, reordered, late or duplicate, overflows, underruns, DMA
+   underruns, and the socket's datagrams and errors both ways.
 
 ## Latency budget (defaults)
 
@@ -101,12 +118,13 @@ flowchart LR
 | Sender: AFE chunk aggregation | 15–35 ms |
 | Network (LAN) | 1–5 ms |
 | Jitter-buffer lead (`audio_buffer_ms`) | 200 ms |
-| DMA silence preload (6 desc × 240 frames) | ~90 ms |
+| DMA silence preload (6 desc × 240 frames, `PLAYBACK_DMA_MS`) | ~90 ms |
 | Playback chunk | 20 ms |
 | **Total mouth-to-ear** | **~330–350 ms** |
 
 Acceptable for announcements/door-intercom use; on the high side for a two-way
-conversation. See finding L6 for where it can be reclaimed.
+conversation. See finding L6 for where it can be reclaimed: the DMA is sized in time now,
+so trying 30 ms is a change to `PLAYBACK_DMA_MS` in `Device.cpp`.
 
 ## Tasks and cores
 
@@ -116,13 +134,14 @@ conversation. See finding L6 for where it can be reclaimed.
 | AFE internal task | 1 | esp-sr default | AEC/NS/AGC processing |
 | MQTT | 1 | — | `CONFIG_MQTT_USE_CORE_1` |
 | `forward_task` | 0 | 5 | AFE fetch → UDP send |
-| `write_task` | 0 | 5 | mixer → AutoVolume → I2S |
-| `udp_server` | 0 | 5 | recvfrom → mixer append |
+| `i2s_output` | any | 7 | stream buffer → AutoVolume → Gain → I2S, the tap |
+| `udp_receiver` | any | 8 | recvfrom → stream buffer |
 | WiFi | 0 | 23 | ESP-IDF stack |
 | lwIP | any | 18 | ESP-IDF stack |
 
-Audio buffers are all allocated with `MALLOC_CAP_INTERNAL`, which is the right call given
-that instruction/rodata and WiFi/lwIP buffers live in PSRAM.
+The recording buffers are allocated with `MALLOC_CAP_INTERNAL`. The player's ring is in
+PSRAM: it is 32 KB at the default lead, internal RAM goes to the AFE, WiFi, TLS and the task
+stacks, and the output reads the ring a block at a time.
 
 ## Runtime configuration
 
@@ -131,11 +150,11 @@ applied after a restart. Defaults (from `Device::load_state()`):
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `volume_scale_low/high` | −30 / −8 dB | volume-knob → static gain offset mapping |
+| `volume_scale_low/high` | −30 / −8 dB | the range in dB the volume maps onto; 0 mutes |
 | `enable_audio_processing` | true | AFE (AEC+NS+AGC) on record path |
-| `audio_buffer_ms` | 200 | jitter-buffer lead; mixer ring is 2× this |
+| `audio_buffer_ms` | 200 | the stream buffer's lead; its ring is this plus 800 ms |
 | `microphone_gain_bits` | 3 | extra headroom bits kept above 16 (see Q1) |
 | `recording_auto_volume_enabled` | false | per-sample peak compressor on mic |
 | `recording_smoothing_factor` | 0.1 | its per-sample decay (see Q2) |
-| `playback_auto_volume_enabled` | true | AutoVolume AGC on speaker path |
+| `playback_auto_volume_enabled` | true | AutoVolume on the speaker path |
 | `playback_target_db` | −14 dBFS | AGC target |

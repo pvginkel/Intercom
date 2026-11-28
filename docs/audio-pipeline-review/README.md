@@ -11,6 +11,29 @@ Scope: everything from the INMP441 microphone to the UDP wire and back to the sp
 `UDPServer`, `Device`/`Application` wiring, `sdkconfig.defaults`, and the WiFi setup in
 `esp-network-support`.
 
+## Status
+
+2026-11-28: the playback path moved onto esp-libs' `esp-audio-support` component (`e41bc86`).
+That closes these findings:
+
+- H1: `AudioPlayer::listen()` turns Wi-Fi modem power save off.
+- H2 and Q6: the stream buffer places each packet by its counter. A lost packet plays as
+  silence in its place, a late one fills it, and a packet that does not fit is dropped whole.
+- H3: a stream that runs dry plays silence for a 500 ms grace before the output stops.
+- H4: `sdkconfig.defaults` turns power management off.
+- H5: the component's `sdkconfig.defaults` queues 32 datagrams, and its receiver's task runs
+  above the output's.
+- Q3, Q4 and Q5: the volume is a stage of its own after AutoVolume. It applies with AutoVolume
+  off, and a change of it leaves AutoVolume alone. AutoVolume ramps its gain across the block
+  and has no look-ahead.
+- L2: `sdkconfig.defaults` no longer turns on the I2S driver's debug log.
+- L7, for the speaker: `main/AutoVolume.cpp` is gone, and the component's AutoVolume rounds.
+- O7 (R0): `get_state()` carries the player's counters in `audio_stats`.
+
+Left as they were: the record path (Q1, Q2, L1, L3, L4, L5, and the truncation in
+`I2SRecordingDevice::scale_sample`), L6 and R7 (the DMA is sized in time now but stays at
+90 ms), and L8.
+
 Documents:
 
 - **[pipeline-overview.md](pipeline-overview.md)** — how the pipeline actually works

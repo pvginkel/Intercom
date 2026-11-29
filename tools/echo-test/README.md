@@ -57,6 +57,35 @@ capture counts) and the analysis.
 
 The speaker plays out loud on the operator's desk: run it only when they are fine with that.
 
+## Recording a real call: `listen`
+
+```sh
+$PY tools/echo-test/echo_test.py listen --label call1 [--afe mic_gain_bits=3] \
+    [--toggle-notch '223 -15 4' --toggle-s 15]      # until Ctrl-C or SIGTERM, 900 s at most
+$PY tools/echo-test/echo_test.py analyze-call /work/scratch/echo-runs/<dir>
+```
+
+`listen` plays nothing. It adds this pod as an extra mic endpoint and turns the dump on, and
+leaves recording, the volume and the far end to a real call: IntercomServer starts and stops
+recording, ChatGPT or another intercom is the far end, and the operator talks at the bench
+intercom. `--afe` takes `mic_gain_bits` only, as anything else would recreate the AFE in the
+middle of the call. `--toggle-notch` switches the player's notch (the `notch` console command)
+on and off every `--toggle-s`, so one call is heard both ways; it is off at the end.
+
+With no known far-end signal, `analyze-call` sorts each 20 ms frame into near end only, double
+talk, far end only or quiet, by the reference and an offline linear echo prediction (`listen.py`
+has the rules). It reports:
+
+- the near end's level on the way out, and how often it clears the server's mic gate (1500, and
+  slice 006's 500);
+- the leftover echo, its ERLE, and how long it alone holds the gate open;
+- with a toggle, the same per state, and the reference's 212–243 Hz band, where the notch shows.
+
+`call-stereo.wav` has the far end on the left and what went to the server on the right; some
+players swap the two, Audacity does not. The double-talk loss it reports is not reliable while
+the case's nonlinear echo dominates the mic: listen to the right channel instead. The mic
+stream's packets are 32 ms in FD mode, the gate's estimate runs on 20 ms frames.
+
 ## Network
 
 - **Out**: the far-end stream to the intercom's UDP 11106, as IntercomServer sends it: 20 ms

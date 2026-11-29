@@ -20,9 +20,12 @@ import sys
 import time
 from pathlib import Path
 
+import numpy as np
+
 import analysis
 import capture
 import farend
+import listen as listen_mod
 from bench import Console, ConsoleError
 
 RUNS_ROOT = Path("/work/scratch/echo-runs")
@@ -189,8 +192,9 @@ def teardown(console, done, meta, mic_target):
         "recording": "recording off",
         "dump": "dump off",
         "endpoint": f"endpoint remove {mic_target}",
+        "notch": "notch off",
     }
-    for key in ("recording", "dump", "endpoint"):
+    for key in ("recording", "dump", "endpoint", "notch"):
         if key in done:
             try:
                 console.run(steps[key])
@@ -205,6 +209,90 @@ def teardown(console, done, meta, mic_target):
             except Exception as error:  # noqa: BLE001
                 meta["warnings"].append(f"teardown volume: {error}")
                 print(f"Restoring the volume failed: {error}", file=sys.stderr, flush=True)
+
+
+def listen(args):
+    """Records a real call beside IntercomServer: see listen.py."""
+    host = args.public_host or public_host()
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    run_dir = Path(args.out) / f"{stamp}-{args.label}"
+    mic_target = f"{host}:{args.mic_port}"
+    dump_target = f"{host}:{args.dump_port}"
+
+    console = Console()
+    commands = console.commands()
+    missing = {"endpoint", "dump", "afe"} - commands
+    if missing:
+        sys.exit(f"The firmware's console lacks {', '.join(sorted(missing))}")
+    if any(not change.startswith("mic_gain_bits=") for change in args.afe):
+        # Any other change recreates the AFE: a fresh canceller in the middle of the calls.
+        sys.exit("listen takes --afe mic_gain_bits=N only")
+    afe_settings, _ = configure_afe(console, args.afe, False)
+
+    mic_rx = capture.Receiver(capture.bind_udp(args.mic_port), "mic")
+    dump_rx = capture.Receiver(capture.bind_udp(args.dump_port), "dump")
+    meta = {
+        "label": args.label,
+        "kind": "listen",
+        "started_utc": stamp,
+        "mic_target": mic_target,
+        "dump_target": dump_target,
+        "rate": farend.RATE,
+        "afe": afe_settings,
+        "afe_changes": args.afe,
+        "warnings": [],
+    }
+    signal.signal(signal.SIGTERM, _interrupt)
+    done = []
+    try:
+        meta["state_before"] = console.state()
+        meta["log_cursor_before"] = console.log_cursor()
+        mic_rx.start()
+        dump_rx.start()
+        console.run(f"endpoint add {mic_target}", expect=re.escape(mic_target))
+        done.append("endpoint")
+        console.run(f"dump {dump_target}", expect="^Dumping to " + re.escape(dump_target))
+        done.append("dump")
+        print(f"Listening for {args.duration:g} s at most; stop with Ctrl-C or SIGTERM", flush=True)
+        toggle = None
+        if args.toggle_notch:
+            notch = args.toggle_notch
+            toggle = (
+                args.toggle_s,
+                lambda: console.run(f"notch {notch}", expect="^Notch at "),
+                lambda: console.run("notch off", expect="^The notch is off"),
+            )
+            done.append("notch")
+            meta["toggle"] = {"what": f"notch {notch}", "period_s": args.toggle_s}
+        meta["ended_by"], toggles = listen_mod.wait(args.duration, toggle)
+        meta["toggle_times"] = toggles
+        meta["state_after"] = console.state()
+    finally:
+        teardown(console, done, meta, mic_target)
+        mic_rx.stop()
+        dump_rx.stop()
+    meta["log_cursor_after"] = console.log_cursor()
+
+    sessions = listen_mod.split_sessions(mic_rx.datagrams)
+    meta["capture"] = {"sessions": []}
+    run_dir.mkdir(parents=True, exist_ok=True)
+    stream = np.zeros(0, np.int16)
+    for index, datagrams in enumerate(sessions):
+        samples, stats = capture.reassemble_stream(datagrams)
+        meta["capture"]["sessions"].append(stats)
+        analysis.write_wav(run_dir / f"mic-stream-{index + 1}.wav", samples)
+        stream = np.concatenate([stream, samples])
+    dump, dump_stats = capture.reassemble_dump(dump_rx.datagrams)
+    dump_stats["senders"] = dict(dump_rx.senders)
+    meta["capture"]["dump"] = dump_stats
+    meta["dump_session_starts"] = listen_mod.session_starts(dump_rx.datagrams)
+    meta["toggles"] = listen_mod.toggle_frames(dump_rx.datagrams, meta.get("toggle_times") or [])
+    meta["console"] = console.transcript
+    if not sessions:
+        meta["warnings"].append("no mic stream: did a call record?")
+    analysis.write_run(run_dir, np.zeros(0, np.int16), dump, stream, meta)
+    print(f"Saved {run_dir}", flush=True)
+    print(listen_mod.save(run_dir, listen_mod.analyze_call(run_dir)))
 
 
 def analyze_dir(run_dir):
@@ -250,6 +338,30 @@ def main():
     )
     p.add_argument("--out", default=str(RUNS_ROOT), help=f"where run directories go ({RUNS_ROOT})")
 
+    p = sub.add_parser("listen", help="record a real call beside the server: mic stream and AFE dump; plays nothing")
+    p.add_argument("--label", required=True, help="the recording's name, in its directory")
+    p.add_argument("--duration", type=float, default=900, help="stop after this many seconds (900)")
+    p.add_argument("--public-host", help="the address the intercom sends to (<env-id>.home, resolved)")
+    p.add_argument("--mic-port", type=int, default=MIC_PORT)
+    p.add_argument("--dump-port", type=int, default=DUMP_PORT)
+    p.add_argument(
+        "--afe",
+        action="append",
+        default=[],
+        metavar="mic_gain_bits=N",
+        help="the mic gain to set first; it lasts until the device's next boot",
+    )
+    p.add_argument(
+        "--toggle-notch",
+        metavar="'HZ DB [Q]'",
+        help="switch the notch on with these settings and off again, in turn, every --toggle-s; off at the end",
+    )
+    p.add_argument("--toggle-s", type=float, default=15.0, help="the toggle's period (15 s)")
+    p.add_argument("--out", default=str(RUNS_ROOT), help=f"where recordings go ({RUNS_ROOT})")
+
+    p = sub.add_parser("analyze-call", help="analyse a listen recording again")
+    p.add_argument("dir")
+
     p = sub.add_parser("analyze", help="analyse a run directory again")
     p.add_argument("dir")
 
@@ -268,6 +380,13 @@ def main():
             run(args)
         except ConsoleError as error:
             sys.exit(f"Console: {error}")
+    elif args.command == "listen":
+        try:
+            listen(args)
+        except ConsoleError as error:
+            sys.exit(f"Console: {error}")
+    elif args.command == "analyze-call":
+        print(listen_mod.save(args.dir, listen_mod.analyze_call(args.dir)))
     elif args.command == "analyze":
         analyze_dir(args.dir)
     elif args.command == "compare":

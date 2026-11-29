@@ -90,6 +90,10 @@ class Console:
                 return {"internal_free": free, "internal_min_free": min_free, "internal_largest": largest}
         raise ConsoleError("heap: no internal line in the reply")
 
+    def log_cursor(self):
+        """The serial log's cursor now, to read the device's lines of a span afterwards."""
+        return self._call("GET", "/status")["log"]["cursor"]
+
     def state(self):
         for text in self.run("state"):
             if text.startswith("{"):

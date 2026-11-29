@@ -52,9 +52,8 @@ with `aggr`, the volume cap and the notch at 223 Hz, −10 dB, Q 6.
   it (core dump, reboot). A boot should retry instead.
 - **The environment holds the `iotsupport-agent` secret** (`295d26d`), for Enable OTA on the
   bench.
-- **Next, when the operator comes back to it:** Calibrate each intercom and OK its notch in the
-  test web (next steps, item 3), which runs here from the local tree, so it does not wait on a
-  push; then W5.2 or ICOM-6.
+- **Next, when the operator comes back to it:** W5.2 or ICOM-6. Every intercom is calibrated
+  (next steps, item 3).
   The other open items are in ICOM-7.
 
 Done and measured on the bench intercom (intercom_6, a spare production unit):
@@ -117,13 +116,15 @@ Next, in this order:
      A peak under 6 dB of prominence gives "off" (0 dB).
    - **OK and Cancel.** The popup plots the response, with and without the proposed notch. OK
      saves all three fields; Cancel saves nothing.
-   - **Per unit, so far** (nothing saved yet; every unit still runs 223 Hz, −10 dB, Q 6):
-
-     | Unit | Peak | Proposal | Peak with the notch |
-     |---|---|---|---|
-     | intercom_6 | 227 Hz, +14.5 dB, prominence 21 dB | 227 Hz, −10 dB, Q 7.6 | +4.5 dB |
-     | intercom_10 | 245 Hz, +5.4 dB, prominence 7.6 dB | 243 Hz, −6.4 dB, Q 6.6 | −0.8 dB |
-     | intercom_9 | none, flat to ±1 dB over 210–350 Hz | off | — |
+   - **The fleet, calibrated by the operator (2026-11-29, 19:05–19:15 UTC).** Of the eight
+     intercoms online, one keeps a notch: Woonkamer (intercom_10), at 243 Hz, −6.3 dB, Q 6.6.
+     Its peak was +5.4 dB at 245 Hz, and with the notch it measures −0.8 dB. The other seven are
+     off, saved as 223 Hz, 0 dB, Q 6.
+   - **intercom_6, the bench unit, is off too.** Before, it showed +14.5 dB at 227 Hz and was
+     proposed 227 Hz, −10 dB, Q 7.6. Then the operator glued loose wires inside it, and the
+     227 Hz peak was gone. Pushing its back shut by hand brings a peak of +14 to +17 dB at
+     about 360 Hz, with a deep dip after it; with the back as it sits, it is flat. 360 Hz lies
+     outside the 150–350 Hz search window, and the operator ruled the window stays as it is.
 
    - **Parked (operator, 2026-11-29):** a louder sweep that finds where a unit starts to rattle.
 4. W5.2 (ducking while the canceller is fresh), with the harness's `--fresh`.
@@ -635,9 +636,9 @@ To do:
    `audio_config` fields `playback_notch_hz`, `_db` and `_q`, saved, applied without a reboot,
    223 Hz, −10 dB, Q 6 by default; a refused setting leaves the notch as it was. On the bench, the
    first boot on the old NVS took the defaults, and an `audio_config` without the fields kept them.
-2. **Per unit — built (2026-11-29):** the test web's Calibrate finds each intercom's resonance
-   and proposes its notch (next steps, item 3). intercom_10's sits at 245 Hz, and intercom_9 has
-   none. Saving each unit's notch is the operator's.
+2. **Per unit — done (2026-11-29):** the test web's Calibrate tuned every intercom (next steps,
+   item 3). Only Woonkamer (intercom_10) keeps a notch, at 243 Hz; the rest are off. The bench
+   unit's 227 Hz resonance was loose wires, now glued.
 3. **The chamber echo:** a reverb the operator hears in the AFE output, probably past the
    canceller's ~128 ms filter. Minor; for later.
 
@@ -677,6 +678,7 @@ project's environments share, and is pushed from here.
   went to 8192 bytes for more margin, which passed its own bench OTA check, unpushed. The
   operator paused the plan, now tracked as ICOM-7.
 - 2026-11-29 night: IntercomServer's test web gained Calibrate, which measures each intercom's
-  resonance and proposes its notch (next steps, item 3). Run on intercom_6, intercom_9 and
-  intercom_10: intercom_9 has no resonance, and intercom_10's sits at 245 Hz. The rattle test
-  with louder sweeps is parked.
+  resonance and proposes its notch (next steps, item 3). The rattle test with louder sweeps is
+  parked. The operator calibrated the fleet: only Woonkamer (intercom_10) keeps a notch, at
+  243 Hz. On the bench unit, gluing loose wires took away the 227 Hz resonance. The `416372c`
+  release reached every intercom online; the bench unit runs `806a5c1`, with OTA off.

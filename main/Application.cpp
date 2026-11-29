@@ -57,6 +57,14 @@ void Application::do_begin() {
                 return _device.get_volume();
             },
         .get_volume = [this]() { return _device.get_volume(); },
+        .set_notch =
+            [this](float frequency_hz, float gain_db, float q) {
+                ESP_LOGI(TAG, "Setting the notch from the console, until the next boot or audio_config");
+
+                return _device.get_player().set_notch(frequency_hz, gain_db, q);
+            },
+        .get_notch = [this](float& frequency_hz, float& gain_db,
+                            float& q) { _device.get_player().get_notch(frequency_hz, gain_db, q); },
         .set_dump_target = [this](const sockaddr_in* target) -> esp_err_t {
             if (!target) {
                 _device.stop_dump();
@@ -291,9 +299,10 @@ void Application::state_changed() {
 }
 
 // From MQTT and from the console. The device saves the configuration, and restarts unless only the settings
-// it applies at once changed (Device::set_audio_configuration()).
+// it applies at once changed (Device::set_audio_configuration()). The parse starts from the unit's own
+// configuration, so a field a document may omit keeps its value.
 void Application::apply_audio_configuration(const string& json) {
-    AudioConfiguration config;
+    auto config = _device.get_audio_configuration();
     if (parse_audio_configuration(json, config)) {
         _device.set_audio_configuration(config);
     } else {
@@ -301,6 +310,8 @@ void Application::apply_audio_configuration(const string& json) {
     }
 }
 
+// Every field is required but the notch's: IntercomServer's test bed does not send them yet, and an
+// omitted one keeps what `config` holds. A notch the player would refuse refuses the document.
 bool Application::parse_audio_configuration(const string& json, AudioConfiguration& config) {
     cJSON_Data root = {cJSON_Parse(json.c_str())};
     if (!*root) {
@@ -360,6 +371,30 @@ bool Application::parse_audio_configuration(const string& json, AudioConfigurati
         return false;
     }
     config.playback_target_db = (float)item->valuedouble;
+
+    for (const auto& [name, value] : {
+             pair{"playback_notch_hz", &config.playback_notch_hz},
+             pair{"playback_notch_db", &config.playback_notch_db},
+             pair{"playback_notch_q", &config.playback_notch_q},
+         }) {
+        item = cJSON_GetObjectItem(*root, name);
+        if (item) {
+            if (!cJSON_IsNumber(item)) {
+                return false;
+            }
+            *value = (float)item->valuedouble;
+        }
+    }
+
+    // As PeakingFilter::set() takes it: 0 dB is off, whatever the frequency and Q.
+    const auto nyquist_hz = CONFIG_DEVICE_I2S_SAMPLE_RATE / 2.0f;
+    if (config.playback_notch_db != 0 && (!isfinite(config.playback_notch_db) || !(config.playback_notch_hz > 0) ||
+                                          !(config.playback_notch_hz < nyquist_hz) || !(config.playback_notch_q > 0) ||
+                                          !isfinite(config.playback_notch_q))) {
+        ESP_LOGE(TAG, "The notch at %f Hz, %f dB, Q %f needs a frequency between 0 and %.0f Hz and a Q above 0",
+                 config.playback_notch_hz, config.playback_notch_db, config.playback_notch_q, nyquist_hz);
+        return false;
+    }
 
     return true;
 }

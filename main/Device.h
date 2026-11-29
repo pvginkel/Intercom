@@ -56,6 +56,10 @@ public:
     // The AFE's settings and the pre-AFE gain, for the bench: at runtime only, not saved. From any task
     // but the audio ones (I2SRecordingDevice).
     I2SRecordingDevice& get_recording_device() { return _recording_device; }
+    // The speaker, for the bench's notch: at runtime only, not saved, until the next boot or
+    // audio_config. Once begin() has run.
+    AudioPlayer& get_player() { return _player; }
+    const AudioConfiguration& get_audio_configuration() const { return _state.audio_config; }
     void set_audio_configuration(const AudioConfiguration& config);
     void on_state_changed(function<void()> func) { _state_changed.add(func); }
     cJSON* get_state();

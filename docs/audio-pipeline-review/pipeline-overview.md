@@ -98,8 +98,9 @@ flowchart LR
    `i2s_channel_write()`.
 4. Each block goes through `AutoVolume` when `playback_auto_volume_enabled` is on: block
    RMS detector → soft-knee downward gain toward `playback_target_db` (default −14 dBFS)
-   with attack/hold/release, ramped across the block, and a limiter at −0.1 dBFS. Then
-   `Gain` applies the volume, mapped from 0–1 onto `volume_scale_low` to
+   with attack/hold/release, ramped across the block, and a limiter at −0.1 dBFS. Then the
+   notch, a peaking cut on the case's resonance (`playback_notch_hz`, `_db`, `_q`), unless
+   its gain is 0. Then `Gain` applies the volume, mapped from 0–1 onto `volume_scale_low` to
    `volume_scale_high` (−30…−8 dB). 0 mutes. The volume applies with AutoVolume off too.
 5. The played-samples tap hands each block, as it is written, to the recording device as
    the AEC reference.
@@ -145,8 +146,10 @@ stacks, and the output reads the ring a block at a time.
 
 ## Runtime configuration
 
-`AudioConfiguration` is delivered over MQTT (`audio_config` topic), persisted to NVS, and
-applied after a restart. Defaults (from `Device::load_state()`):
+`AudioConfiguration` is delivered over MQTT (`audio_config` topic) and persisted to NVS. The
+microphone's settings and the notch apply at once; a change of any other restarts the device.
+Every field is required but the notch's three: one an `audio_config` omits keeps the unit's
+value. Defaults (from `Device::load_state()`):
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -158,3 +161,6 @@ applied after a restart. Defaults (from `Device::load_state()`):
 | `recording_smoothing_factor` | 0.1 | its per-sample decay (see Q2) |
 | `playback_auto_volume_enabled` | true | AutoVolume on the speaker path |
 | `playback_target_db` | −14 dBFS | AGC target |
+| `playback_notch_hz` | 223 Hz | the speaker notch's centre, on the bench case's 225 Hz resonance |
+| `playback_notch_db` | −10 dB | its cut; 0 turns it off |
+| `playback_notch_q` | 6 | its width |

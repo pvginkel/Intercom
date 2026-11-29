@@ -36,6 +36,11 @@ public:
         // Sets the volume, 0 to 1, and answers it after the clamp.
         std::function<float(float volume)> set_volume;
         std::function<float()> get_volume;
+        // The notch on the speaker's resonance (esp-audio-support's AudioPlayer): at once, until the next
+        // boot or audio_config, not saved. Setting answers whether it took the setting, and a refused one
+        // leaves it as it was; a gain of 0 dB turns it off.
+        std::function<bool(float frequency_hz, float gain_db, float q)> set_notch;
+        std::function<void(float& frequency_hz, float& gain_db, float& q)> get_notch;
 
         // On the app's task: the AFE dump (AfeDump). The target is nullptr to stop it.
         std::function<esp_err_t(const sockaddr_in* target)> set_dump_target;
@@ -81,6 +86,7 @@ private:
     int endpoint_command(int argc, char** argv);
     int recording_command(int argc, char** argv);
     int volume_command(int argc, char** argv);
+    int notch_command(int argc, char** argv);
     int dump_command(int argc, char** argv);
     int afe_command(int argc, char** argv);
 };

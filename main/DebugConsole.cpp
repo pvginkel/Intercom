@@ -115,8 +115,8 @@ esp_err_t DebugConsole::setup() {
             .command = "audio",
             .help = "Without arguments, the audio configuration. With them, sets one setting as an MQTT "
                     "audio_config does: it is saved to NVS, and applied at once for microphone_gain_bits, "
-                    "recording_auto_volume_enabled and recording_smoothing_factor, or by a restart for the "
-                    "others",
+                    "recording_auto_volume_enabled, recording_smoothing_factor and the playback_notch_ "
+                    "settings, or by a restart for the others",
             .hint = "[<name> <value>]",
             .func_w_context = call_command<&DebugConsole::audio_command>,
             .context = this,
@@ -157,6 +157,17 @@ esp_err_t DebugConsole::setup() {
                     "to NVS, with no restart",
             .hint = "[<0..1>]",
             .func_w_context = call_command<&DebugConsole::volume_command>,
+            .context = this,
+        },
+        {
+            .command = "notch",
+            .help = "Without arguments, the notch on the speaker's resonance. With them, sets it at once, also "
+                    "while playing, until the next boot or audio_config, with no NVS write (audio's "
+                    "playback_notch_ settings save it): a peaking cut of <dB> (negative) at <Hz>, Q 4 unless "
+                    "given, after the tone and before the volume, so the echo canceller's reference has it too; "
+                    "off turns it off. A refused setting leaves it as it was",
+            .hint = "[<Hz> <dB> [<Q>]|off]",
+            .func_w_context = call_command<&DebugConsole::notch_command>,
             .context = this,
         },
         {
@@ -629,6 +640,55 @@ int DebugConsole::volume_command(int argc, char** argv) {
     return run_on_device([this, set, volume]() {
         const auto result = set ? _handlers.set_volume(volume) : _handlers.get_volume();
         return strformat("Volume %.2f\n", result);
+    })
+               ? 0
+               : 1;
+}
+
+int DebugConsole::notch_command(int argc, char** argv) {
+    static const char* usage = "Usage: notch [<Hz> <dB> [<Q>]|off]\n";
+
+    const auto describe = [this]() {
+        float frequency_hz, gain_db, q;
+        _handlers.get_notch(frequency_hz, gain_db, q);
+        if (gain_db == 0.0f) {
+            return std::string("The notch is off\n");
+        }
+        return strformat("Notch at %.1f Hz, %.1f dB, Q %.2f\n", frequency_hz, gain_db, q);
+    };
+
+    if (argc == 1) {
+        return run_on_device(describe) ? 0 : 1;
+    }
+
+    float frequency_hz = 0, gain_db = 0, q = 4;
+    if (argc == 2 && !strcmp(argv[1], "off")) {
+        // A gain of 0 dB turns it off.
+    } else if (argc == 3 || argc == 4) {
+        float* values[] = {&frequency_hz, &gain_db, &q};
+        for (int i = 1; i < argc; i++) {
+            char* end;
+            *values[i - 1] = strtof(argv[i], &end);
+            if (end == argv[i] || *end || !isfinite(*values[i - 1])) {
+                printf("%s", usage);
+                return 1;
+            }
+        }
+        if (gain_db == 0.0f) {
+            printf("A gain of 0 dB is off; use notch off\n");
+            return 1;
+        }
+    } else {
+        printf("%s", usage);
+        return 1;
+    }
+
+    return run_on_device([this, frequency_hz, gain_db, q, describe]() {
+        if (!_handlers.set_notch(frequency_hz, gain_db, q)) {
+            return std::string("Refused: the frequency must be between 0 and half the sample rate, Q above 0\n") +
+                   describe();
+        }
+        return describe();
     })
                ? 0
                : 1;

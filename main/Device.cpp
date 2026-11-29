@@ -19,6 +19,9 @@ static NVSPropertyI1 nvs_recording_auto_volume_enabled("rec_autovol_en");
 static NVSPropertyF32 nvs_recording_smoothing_factor("rec_smooth_fac");
 static NVSPropertyI1 nvs_playback_auto_volume_enabled("play_autovol_en");
 static NVSPropertyF32 nvs_playback_target_db("play_target_db");
+static NVSPropertyF32 nvs_playback_notch_hz("play_notch_hz");
+static NVSPropertyF32 nvs_playback_notch_db("play_notch_db");
+static NVSPropertyF32 nvs_playback_notch_q("play_notch_q");
 
 // The player's ring holds the lead (audio_buffer_ms), IntercomServer's lead over real time of about
 // 500 ms, and 300 ms of jitter on top. At 16 kHz that is 32 KB at the default lead.
@@ -99,6 +102,10 @@ void Device::begin_player(uint16_t udp_port) {
         .max_db = audio_config.volume_scale_high,
         .auto_volume = audio_config.playback_auto_volume_enabled,
         .auto_volume_target_db = audio_config.playback_target_db,
+        // On from the first sample.
+        .notch_hz = audio_config.playback_notch_hz,
+        .notch_db = audio_config.playback_notch_db,
+        .notch_q = audio_config.playback_notch_q,
     };
 
     // The echo canceller's reference: each block as it is written, with the time its first sample plays.
@@ -223,15 +230,18 @@ vector<string> Device::get_endpoints() {
     return result;
 }
 
-// Saves it, and applies at once what the recording device takes while recording (audio plan W5.1), so a
-// change of only those keeps the echo canceller as it has converged. The others are the player's, set
-// at its begin(), and the AFE input's, so a change of any of them restarts the device, as every change
-// did before.
+// Saves it, and applies at once what the recording device takes while recording (audio plan W5.1) and
+// the player's notch (W11.3), so a change of only those keeps the echo canceller as it has converged.
+// The others are the player's, set at its begin(), and the AFE input's, so a change of any of them
+// restarts the device, as every change did before.
 void Device::set_audio_configuration(const AudioConfiguration& config) {
     auto without_restart = _state.audio_config;
     without_restart.microphone_gain_bits = config.microphone_gain_bits;
     without_restart.recording_auto_volume_enabled = config.recording_auto_volume_enabled;
     without_restart.recording_smoothing_factor = config.recording_smoothing_factor;
+    without_restart.playback_notch_hz = config.playback_notch_hz;
+    without_restart.playback_notch_db = config.playback_notch_db;
+    without_restart.playback_notch_q = config.playback_notch_q;
 
     const auto restart = !(config == without_restart);
 
@@ -248,6 +258,8 @@ void Device::set_audio_configuration(const AudioConfiguration& config) {
     ESP_LOGI(TAG, "Audio configuration changed; applied without a restart");
 
     _recording_device.apply_audio_configuration(config);
+    // Application::parse_audio_configuration() refuses a notch the player would.
+    _player.set_notch(config.playback_notch_hz, config.playback_notch_db, config.playback_notch_q);
 
     _state_changed.call();
 }
@@ -274,6 +286,9 @@ cJSON* Device::get_state() {
     cJSON_AddBoolToObject(audio_config, "playback_auto_volume_enabled",
                           _state.audio_config.playback_auto_volume_enabled);
     cJSON_AddNumberToObject(audio_config, "playback_target_db", _state.audio_config.playback_target_db);
+    cJSON_AddNumberToObject(audio_config, "playback_notch_hz", _state.audio_config.playback_notch_hz);
+    cJSON_AddNumberToObject(audio_config, "playback_notch_db", _state.audio_config.playback_notch_db);
+    cJSON_AddNumberToObject(audio_config, "playback_notch_q", _state.audio_config.playback_notch_q);
 
     // What the player has counted since boot (finding O7). The state goes out on each change, so the
     // counters are as of the last one, such as the end of a stream.
@@ -323,6 +338,12 @@ void Device::load_state() {
     _state.audio_config.recording_smoothing_factor = nvs_recording_smoothing_factor.get(handle, 0.1);
     _state.audio_config.playback_auto_volume_enabled = nvs_playback_auto_volume_enabled.get(handle, true);
     _state.audio_config.playback_target_db = nvs_playback_target_db.get(handle, -14);
+    // A cut at the bench case's resonance at 225 Hz, which ChatGPT's voice drove into a rattle the
+    // echo canceller could not remove (docs/audio-quality-plan.md, W11.3). A configuration saved
+    // before the notch has none of these, and takes them.
+    _state.audio_config.playback_notch_hz = nvs_playback_notch_hz.get(handle, 223);
+    _state.audio_config.playback_notch_db = nvs_playback_notch_db.get(handle, -10);
+    _state.audio_config.playback_notch_q = nvs_playback_notch_q.get(handle, 6);
 
     nvs_close(handle);
 
@@ -338,6 +359,8 @@ void Device::load_state() {
     ESP_LOGI(TAG, "  Playback auto volume enabled: %s",
              _state.audio_config.playback_auto_volume_enabled ? "true" : "false");
     ESP_LOGI(TAG, "  Playback target Db: %f", _state.audio_config.playback_target_db);
+    ESP_LOGI(TAG, "  Playback notch: %f Hz, %f dB, Q %f", _state.audio_config.playback_notch_hz,
+             _state.audio_config.playback_notch_db, _state.audio_config.playback_notch_q);
 }
 
 void Device::save_state() {
@@ -356,6 +379,9 @@ void Device::save_state() {
     nvs_recording_smoothing_factor.set(handle, _state.audio_config.recording_smoothing_factor);
     nvs_playback_auto_volume_enabled.set(handle, _state.audio_config.playback_auto_volume_enabled);
     nvs_playback_target_db.set(handle, _state.audio_config.playback_target_db);
+    nvs_playback_notch_hz.set(handle, _state.audio_config.playback_notch_hz);
+    nvs_playback_notch_db.set(handle, _state.audio_config.playback_notch_db);
+    nvs_playback_notch_q.set(handle, _state.audio_config.playback_notch_q);
 
     nvs_close(handle);
 }

@@ -30,8 +30,8 @@ Done and measured on the bench intercom (intercom_6, a spare production unit):
   (`6d74613`), the old branch's L4, L5 and L8 (`13ccb48`), and mic settings applying without a
   reboot (`f642f3a`).
 - The server-side items went to Pilot's `intercom-voice-assistant` project (W7).
-- The volume series (W11.1, 2026-11-29, run twice): the late leaks climb past 0.5 of today's
-  scale, and how the board sits moves them by up to 28 dB.
+- The volume series (W11.1, 2026-11-29, run twice): a loose PCB was much of the 250 Hz
+  rattle. Glued, the late leaks fell 12–28 dB, and the canceller holds up to volume 0.9.
 
 What the measurements left:
 
@@ -39,7 +39,8 @@ What the measurements left:
   in every mode. In production that is the first call after an OTA install (W5.2).
 - **Symptom 2's remainder** is a resonance around 250 Hz in the speaker and case, which no
   canceller removes and which a louder volume makes much worse. Ruling: cap the volume (W11).
-  A cap lowers the leak but doesn't remove it; the board's mounting matters more (W11.1).
+  On the bench much of it was a loose PCB, now glued; what remains still jumps past volume 0.5
+  (W11.1).
 - **Symptom 3** is mostly the server's mic gate (W7); slice 006 lowers it to 500. The mic gain
   change (W4) waits on that deploy.
 
@@ -369,13 +370,14 @@ playback; the A/B's level was louder than an intercom needs. The A/B ran at the 
 0.6 with `volume_scale_low` −30 and `volume_scale_high` −8 dB, which is −16.8 dB, and FD
 cancelled well there; 0.8 (−12.4 dB) broke it.
 
-1. **Done (2026-11-29), twice. How the board sat changed the 250 Hz leak far more than any
-   volume step.** FD, `aggr`, filter 4, AGC 9 dB, `microphone_gain_bits` 2 (W4's value, so mic
-   clipping doesn't blur the speaker's knee), settled canceller, in
-   `/work/scratch/echo-runs/20261129T11*-knee*`. Series 1 ran 11:39–11:46 UTC; its 0.6 is the
-   repeat, since the first 0.6 run came right after a boot and caught a sound in the room.
-   Between the series, the board was unplugged from 11:52 to 11:56. Series 2 ran 11:57–12:00,
-   after a warm-up run. AFE output in dBFS, series 1 / series 2:
+1. **Done (2026-11-29), twice. Much of the 250 Hz "resonance" was a loose PCB in the case.**
+   It had come loose earlier, and the operator glued it back between the two series (11:52–11:56,
+   board unplugged). FD, `aggr`, filter 4, AGC 9 dB, `microphone_gain_bits` 2 (W4's value, so
+   mic clipping doesn't blur the speaker's knee), settled canceller, in
+   `/work/scratch/echo-runs/20261129T1[12]*-knee*`. Series 1 (loose PCB) ran 11:39–11:46 UTC;
+   its 0.6 is the repeat, since the first 0.6 run came right after a boot and caught a sound in
+   the room. Series 2 (glued) ran 11:57–12:04, after a warm-up run. AFE output in dBFS, series
+   1 / series 2:
 
    | volume (playback gain, dB) | 0.4 (−21.2) | 0.5 (−19.0) | 0.6 (−16.8) | 0.7 (−14.6) |
    |---|---|---|---|---|
@@ -387,24 +389,44 @@ cancelled well there; 0.8 (−12.4 dB) broke it.
    | sweep, 250 Hz band | −21 / −27 | −17 / −24 | −15 / −22 | −13 / −18 |
    | ERLE at 250 Hz (dB) | −2 / 2 | −3 / 1 | −3 / 0 | −3 / −1 |
 
-   - **After the replug, the late leaks (the 250 Hz rattle) are 12–28 dB lower at every
-     volume.** The coupling at 250 Hz is 2–3.4 dB lower, and 1.2 dB lower overall. The change
-     is physical, so what was done to the board between the series is what explains it.
-   - In series 2 the late leaks stay flat up to 0.5 (−62 dBFS in speech A). They rise ~19 dB at
-     0.6 and 12 dB more at 0.7. In series 1 they grew steadily, about 2 dB per dB of volume.
+   Series 2 above 0.7:
+
+   | volume (playback gain, dB) | 0.8 (−12.4) | 0.9 (−10.2) | 1.0 (−8.0) |
+   |---|---|---|---|
+   | ERLE speech A 0.5–2 s (dB) | 35 | 36 | 27 |
+   | speech A 2 s–end, loudest 100 ms | −26 | −22 | −21 |
+   | speech B 2 s–end, loudest 100 ms | −29 | −26 | −23 |
+   | sweep, 250 Hz band | −17 | −16 | −15 |
+   | mic peak; clipped samples | −3; 0 | −1; 0 | 0; 22 |
+
+   - **Glued, the late leaks are 12–28 dB lower at every volume.** The coupling at 250 Hz is
+     2–3.4 dB lower, and 1.2 dB lower overall. The late-leak level of series 1's 0.4 (−28 to
+     −34 dBFS) is reached only at 0.7–0.8 now.
+   - Glued, the canceller holds up to 0.9 (ERLE ≥ 35 dB after the first half second). The late
+     leaks stay flat up to 0.5 (−62 dBFS in speech A), jump ~19 dB at 0.6, then climb more
+     slowly to −21 at 1.0. The always-present residual (the median frame) stays at −67 to −71
+     dBFS at every volume: these are bursts.
+   - Some nonlinearity remains (the canceller still removes nothing at 250 Hz, and the leaks
+     still jump between 0.5 and 0.6), so another loose part or the speaker itself is possible.
    - **The 0.7 knee in the first 2 s did not reproduce:** in series 2, 0.7 holds (ERLE 43 dB)
      and 0.6 leaks. Those early windows vary more from run to run than the A/B's ±1 dB, so the
      late leaks are the measure to go by.
-   - No mic clipping at any volume with bits 2. Neither series compares dB for dB with the A/B,
-     whose coupling at 250 Hz was 20.5 dB.
-2. **Needs operator: the cap.** Recommended: `volume_scale_high` −8 → −19 dB, so that 1.0 plays
-   at today's 0.5. In both series that is the loudest volume before the late leaks climb, and
+   - With bits 2 the mic clips only at 1.0. At the fleet's bits 3 (6 dB more), the mic peak
+     reaches full scale from ~0.7. Neither series compares dB for dB with the A/B, whose
+     coupling at 250 Hz was 20.5 dB.
+   - Other intercoms are in the same case, so a loose PCB in any of them would rattle the
+     same way.
+2. **Needs operator: the cap.** Recommended, still after the glue: `volume_scale_high` −8 → −19
+   dB, so that 1.0 plays at today's 0.5. It is the loudest volume before the late leaks jump.
+   At the fleet's bits 3 it keeps the mic peak ~4 dB under full scale (0.6 is within 1 dB). And
    the A/B's 0.6 was louder than an intercom needs (the operator, 2026-11-28). The alternative,
-   −17 (today's 0.6), is 2 dB louder and, in series 2, puts the late leaks 13–19 dB higher in
-   speech A. Lowering only the high end keeps Home Assistant's 0–1 range whole (the field is a
-   float). It is an NVS field: a device whose NVS has never held it uses the firmware default
-   (`Device.cpp:316`), so changing that default reaches it with the release. The rest take an
-   `audio_config` push (a reboot each, until W5.1 applies it live). W11.3 says which is which.
+   −17 (today's 0.6), is 2 dB louder, has the late leaks 19 dB higher in speech A, and is at the
+   edge of clipping until W4. Once W4's bits 2 is in, a higher cap is defensible for a glued
+   unit, since the canceller holds up to 0.9. Lowering only the high end keeps Home Assistant's
+   0–1 range whole (the field is a float). It is an NVS field: a device whose NVS has never held
+   it uses the firmware default (`Device.cpp:316`), so changing that default reaches it with the
+   release. The rest take an `audio_config` push (a reboot each, until W5.1 applies it live).
+   W11.3 says which is which.
 3. Read each production intercom's `volume` and `audio_config` from its retained MQTT state
    (IoT Support's device logs did not show them) and say which ones the cap turns down and
    which already hold `volume_scale_high` in NVS. This environment has no MQTT client or
@@ -431,5 +453,6 @@ in esp-audio-support, or damping the case.
   operator ruled W11: cap the volume.
 - 2026-11-29: the bench had intercom_3 on it in the #94 reset loop, which showed that no core
   dump is ever saved (W9). With intercom_6 back, W11.1 ran 5 runs (11:39–11:46 UTC, the
-  operator's OK), then 5 more at the operator's request (11:57–12:00) after the board had been
-  unplugged: the late leaks fell 12–28 dB between the series. −19 dB is the recommended cap.
+  operator's OK). In between, the operator glued a loose PCB back. Then 8 more at the operator's
+  request (11:57–12:04, 0.4–1.0): the late leaks fell 12–28 dB. −19 dB stays the recommended
+  cap.

@@ -61,7 +61,9 @@ The speaker plays out loud on the operator's desk: run it only when they are fin
 
 ```sh
 $PY tools/echo-test/echo_test.py listen --label call1 [--afe mic_gain_bits=3] \
-    [--toggle-notch '223 -15 4' --toggle-s 15]      # until Ctrl-C or SIGTERM, 900 s at most
+    [--toggle-notch '223 -15 4' [--toggle-notch '223 -10 6'] --toggle-s 15 [--toggle-clock]]
+                                                    # until Ctrl-C or SIGTERM, 900 s at most
+$PY tools/echo-test/echo_test.py notch 223 -10 6    # or off; nothing shows it
 $PY tools/echo-test/echo_test.py analyze-call /work/scratch/echo-runs/<dir>
 ```
 
@@ -69,8 +71,18 @@ $PY tools/echo-test/echo_test.py analyze-call /work/scratch/echo-runs/<dir>
 leaves recording, the volume and the far end to a real call: IntercomServer starts and stops
 recording, ChatGPT or another intercom is the far end, and the operator talks at the bench
 intercom. `--afe` takes `mic_gain_bits` only, as anything else would recreate the AFE in the
-middle of the call. `--toggle-notch` switches the player's notch (the `notch` console command)
-on and off every `--toggle-s`, so one call is heard both ways; it is off at the end.
+middle of the call.
+
+The player's notch (the `notch` console command, until the next boot) can change during the
+call, and the analysis reports each setting apart. `listen` reads the changes from the device
+log, whoever makes them, and turns the notch off at the end. Two ways to change it:
+
+- **By hand, so the listener knows which setting plays:** the `notch` subcommand, run beside
+  `listen`, for example as one-word shortcuts the operator types as `! na` in Claude Code.
+- **By the run:** `--toggle-notch` switches between one setting and off every `--toggle-s`, or
+  between the settings given, when there are several. `--toggle-clock` puts the switches on the
+  wall clock's multiples of `--toggle-s`, so that with 60 and two settings the first plays on
+  even minutes.
 
 With no known far-end signal, `analyze-call` sorts each 20 ms frame into near end only, double
 talk, far end only or quiet, by the reference and an offline linear echo prediction (`listen.py`
@@ -79,7 +91,8 @@ has the rules). It reports:
 - the near end's level on the way out, and how often it clears the server's mic gate (1500, and
   slice 006's 500);
 - the leftover echo, its ERLE, and how long it alone holds the gate open;
-- with a toggle, the same per state, and the reference's 212–243 Hz band, where the notch shows.
+- with the notch changed during the call, the same per setting, and the reference's 212–243 Hz
+  band, where the notch shows.
 
 `call-stereo.wav` has the far end on the left and what went to the server on the right; some
 players swap the two, Audacity does not. The double-talk loss it reports is not reliable while

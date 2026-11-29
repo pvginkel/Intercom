@@ -244,6 +244,7 @@ def listen(args):
     }
     signal.signal(signal.SIGTERM, _interrupt)
     done = []
+    watcher = None
     try:
         meta["state_before"] = console.state()
         meta["log_cursor_before"] = console.log_cursor()
@@ -253,21 +254,47 @@ def listen(args):
         done.append("endpoint")
         console.run(f"dump {dump_target}", expect="^Dumping to " + re.escape(dump_target))
         done.append("dump")
+        # The notch's changes, from the device's log: this run's toggle, or switched by hand.
+        watcher = listen_mod.NotchWatcher(console)
+        watcher.start()
+        done.append("notch")
         print(f"Listening for {args.duration:g} s at most; stop with Ctrl-C or SIGTERM", flush=True)
         toggle = None
         if args.toggle_notch:
-            notch = args.toggle_notch
-            toggle = (
-                args.toggle_s,
-                lambda: console.run(f"notch {notch}", expect="^Notch at "),
-                lambda: console.run("notch off", expect="^The notch is off"),
-            )
-            done.append("notch")
-            meta["toggle"] = {"what": f"notch {notch}", "period_s": args.toggle_s}
-        meta["ended_by"], toggles = listen_mod.wait(args.duration, toggle)
+            # One setting alternates with off; two or more take turns, in the order given.
+            settings = [" ".join(s.split()) for s in args.toggle_notch]
+            if len(settings) == 1:
+                settings.append("off")
+
+            def step(setting):
+                if setting == "off":
+                    return lambda: console.run("notch off", expect="^The notch is off")
+                return lambda: console.run(f"notch {setting}", expect="^Notch at ")
+
+            toggle = (args.toggle_s, [(setting, step(setting)) for setting in settings])
+            meta["toggle"] = {
+                "what": "notch",
+                "settings": settings,
+                "period_s": args.toggle_s,
+                "on_the_clock": args.toggle_clock,
+            }
+            if args.toggle_clock:
+                print(
+                    "Notch on the clock: "
+                    + "; ".join(
+                        f"{setting} from {i * args.toggle_s:g} s" for i, setting in enumerate(settings)
+                    )
+                    + f", in each {len(settings) * args.toggle_s:g} s since the Unix epoch",
+                    flush=True,
+                )
+        meta["ended_by"], toggles = listen_mod.wait(args.duration, toggle, args.toggle_clock)
         meta["toggle_times"] = toggles
         meta["state_after"] = console.state()
     finally:
+        if watcher:
+            watcher.stop()
+            meta["notch_changes"] = watcher.changes
+            meta["warnings"] += [f"notch watcher: {error}" for error in watcher.errors]
         teardown(console, done, meta, mic_target)
         mic_rx.stop()
         dump_rx.stop()
@@ -286,7 +313,9 @@ def listen(args):
     dump_stats["senders"] = dict(dump_rx.senders)
     meta["capture"]["dump"] = dump_stats
     meta["dump_session_starts"] = listen_mod.session_starts(dump_rx.datagrams)
-    meta["toggles"] = listen_mod.toggle_frames(dump_rx.datagrams, meta.get("toggle_times") or [])
+    changes = meta.get("notch_changes") or []
+    if len({setting for _, setting in changes}) > 1:
+        meta["toggles"] = listen_mod.toggle_frames(dump_rx.datagrams, changes)
     meta["console"] = console.transcript
     if not sessions:
         meta["warnings"].append("no mic stream: did a call record?")
@@ -353,11 +382,22 @@ def main():
     )
     p.add_argument(
         "--toggle-notch",
-        metavar="'HZ DB [Q]'",
-        help="switch the notch on with these settings and off again, in turn, every --toggle-s; off at the end",
+        action="append",
+        metavar="'HZ DB [Q]'|off",
+        help="switch the notch on with these settings and off again, in turn, every --toggle-s; given more "
+        "than once, the settings take turns instead (off is one); off at the end",
     )
     p.add_argument("--toggle-s", type=float, default=15.0, help="the toggle's period (15 s)")
+    p.add_argument(
+        "--toggle-clock",
+        action="store_true",
+        help="switch on the wall clock's multiples of --toggle-s, so the listener knows which setting "
+        "plays by their own clock: with 60 and two settings, the first on even minutes",
+    )
     p.add_argument("--out", default=str(RUNS_ROOT), help=f"where recordings go ({RUNS_ROOT})")
+
+    p = sub.add_parser("notch", help="set the bench intercom's notch, as listen records by hand")
+    p.add_argument("setting", nargs="*", metavar="HZ DB [Q] | off", help="nothing: show it")
 
     p = sub.add_parser("analyze-call", help="analyse a listen recording again")
     p.add_argument("dir")
@@ -385,6 +425,9 @@ def main():
             listen(args)
         except ConsoleError as error:
             sys.exit(f"Console: {error}")
+    elif args.command == "notch":
+        line = " ".join(["notch"] + args.setting)
+        print("\n".join(Console().run(line, expect=listen_mod.NOTCH_REPLY)), flush=True)
     elif args.command == "analyze-call":
         print(listen_mod.save(args.dir, listen_mod.analyze_call(args.dir)))
     elif args.command == "analyze":

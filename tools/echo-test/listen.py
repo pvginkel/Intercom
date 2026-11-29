@@ -22,8 +22,11 @@ far-end-only frames the part of the echo no linear filter predicts (the 250 Hz r
 first SKIP_S of each recording is left out: the mic and the AFE are starting.
 """
 
+import datetime
 import json
 import math
+import re
+import threading
 import time
 from pathlib import Path
 
@@ -276,13 +279,15 @@ def analyze_call(run_dir):
 
     toggles = meta.get("toggles") or []
     if toggles:
+        # Each setting in the order first applied; off first when it is one, as call 3 had it.
+        names = sorted(dict.fromkeys(toggle_setting(t) for t in toggles), key=lambda s: s != "off")
         state = np.zeros(n, np.int8) - 1  # -1: before the first toggle, or settling after one
         for i, t in enumerate(toggles):
             start = (t["frame"] + int(TOGGLE_SETTLE_S * RATE)) // FRAME
             end = toggles[i + 1]["frame"] // FRAME if i + 1 < len(toggles) else n
-            state[start:end] = 1 if t["on"] else 0
+            state[start:end] = names.index(toggle_setting(t))
         result["by_toggle"] = {}
-        for name, value in (("off", 0), ("on", 1)):
+        for value, name in enumerate(names):
             sel = valid & (state == value)
             fo = far_only & sel
             fo_ref = fo & ref_active
@@ -402,25 +407,92 @@ def session_starts(datagrams, gap_s=1.0):
     return [f - first for (f, a), (_, b) in zip(frames[1:], frames) if a - b > gap_s]
 
 
-def wait(duration, toggle=None):
+def wait(duration, toggle=None, clock=False):
     """Until the duration runs out or an interrupt (SIGINT, or SIGTERM as the caller maps it). With a
-    toggle, (period_s, on(), off()), it calls on() and off() in turn every period, from on(), and
-    answers its calls as (monotonic time, state) too."""
+    toggle, (period_s, [(setting, apply()), ...]), it applies the settings in turn every period, from
+    the first, and answers what it applied as (monotonic time, setting) too.
+
+    With clock, the turns follow the wall clock instead, so a listener can tell them apart by their
+    own: from t, the Unix time, the setting is number floor(t / period) mod the count. A period of
+    60 s and two settings: the first on even minutes, the second on odd ones."""
     deadline = time.monotonic() + duration
     toggles = []
-    state = False
+    turn = 0
     next_toggle = time.monotonic()
     try:
         while time.monotonic() < deadline:
             if toggle and time.monotonic() >= next_toggle:
-                state = not state
-                (toggle[1] if state else toggle[2])()
-                toggles.append((time.monotonic(), state))
-                next_toggle += toggle[0]
+                if clock:
+                    turn = int(time.time() // toggle[0])
+                setting, apply = toggle[1][turn % len(toggle[1])]
+                apply()
+                toggles.append((time.monotonic(), setting))
+                turn += 1
+                if clock:
+                    next_toggle = time.monotonic() + toggle[0] - time.time() % toggle[0]
+                else:
+                    next_toggle += toggle[0]
             time.sleep(0.1)
         return "duration", toggles
     except KeyboardInterrupt:
         return "interrupt", toggles
+
+
+# esp-audio-support's AudioPlayer logs every notch change, whoever makes it.
+NOTCH_LOG = r"AudioPlayer: Notch (?:at (\S+) Hz, (\S+) dB, Q (\S+)|off)"
+# The console's answer to a bare `notch`.
+NOTCH_REPLY = r"^(?:Notch at (\S+) Hz, (\S+) dB, Q (\S+)|The notch is off)"
+
+
+def notch_setting(match):
+    """A notch log line's or reply's setting, as the notch command takes it: "223 -15 4", or "off"."""
+    if match.group(1) is None:
+        return "off"
+    return " ".join(f"{float(value):g}" for value in match.groups())
+
+
+class NotchWatcher:
+    """The notch's changes from the device's log, whoever makes them: this run's toggle, or the operator
+    switching it by hand at the console. Each is (monotonic time, setting), at the time the bench
+    logged the line, the one before the first change from the console's answer at start()."""
+
+    def __init__(self, console):
+        self.console = console
+        self.changes = []
+        self.errors = []
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="notch-watcher", daemon=True)
+
+    def start(self):
+        self._cursor = self.console.log_cursor()
+        for text in self.console.run("notch"):
+            match = re.search(NOTCH_REPLY, text)
+            if match:
+                self.changes.append((time.monotonic(), notch_setting(match)))
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+        self._thread.join(timeout=15)
+
+    def _run(self):
+        while not self._stop.is_set():
+            try:
+                answer = self.console._call(
+                    "GET", "/log", params={"since": self._cursor, "wait": NOTCH_LOG, "timeout": 5}, timeout=15
+                )
+            except Exception as error:  # noqa: BLE001 - a wait that times out answers 504
+                if "504" not in str(error):
+                    self.errors.append(str(error))
+                    time.sleep(1)
+                continue
+            line = answer["match"]
+            self._cursor = line["cursor"]
+            match = re.search(NOTCH_LOG, line["text"])
+            if not match:
+                continue
+            logged = datetime.datetime.fromisoformat(line["time"].replace("Z", "+00:00")).timestamp()
+            self.changes.append((time.monotonic() - (time.time() - logged), notch_setting(match)))
 
 
 def toggle_frames(datagrams, toggles):
@@ -435,4 +507,13 @@ def toggle_frames(datagrams, toggles):
     arrivals = np.array([a for a, _ in pairs])
     frames = np.array([f for _, f in pairs], float)
     first = frames[0]
-    return [{"frame": int(np.interp(t, arrivals, frames) - first), "on": on} for t, on in toggles]
+    return [
+        {"frame": int(np.interp(t, arrivals, frames) - first), "setting": setting} for t, setting in toggles
+    ]
+
+
+def toggle_setting(toggle):
+    """A toggle's setting: "off", or the notch command's arguments; call 3's recording has "on"."""
+    if "setting" in toggle:
+        return toggle["setting"]
+    return "on" if toggle["on"] else "off"

@@ -536,10 +536,10 @@ start of each of the call's two recordings), and for 143 ms at 155.3 s, the call
 with the far end at −50 dBFS: neither is echo.
 
 To do:
-1. **Into the firmware.** Optional `audio_config` fields `playback_notch_hz`, `_db` and `_q`:
-   a missing field keeps the unit's current value, as the test bed does not know them yet. They
-   are saved to NVS and applied at once, without a reboot. The default is 223 Hz, −10 dB, Q 6.
-   A refused setting must leave the notch as it was (the bench console turns it off).
+1. **Into the firmware — done (2026-11-29):** esp-libs `2378e24`, Intercom `977d7bb`. Optional
+   `audio_config` fields `playback_notch_hz`, `_db` and `_q`, saved, applied without a reboot,
+   223 Hz, −10 dB, Q 6 by default; a refused setting leaves the notch as it was. On the bench, the
+   first boot on the old NVS took the defaults, and an `audio_config` without the fields kept them.
 2. **Per unit:** the test mode (next steps, item 3) finds each intercom's resonance, since
    others may sit 10–25 Hz away and Q 6 is narrow.
 3. **The chamber echo:** a reverb the operator hears in the AFE output, probably past the

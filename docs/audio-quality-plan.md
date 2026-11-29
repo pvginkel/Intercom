@@ -19,6 +19,26 @@ ChatGPT mic gate, which today throws away quiet speech (3). Release only after a
 (pvginkel-intercom-2c5e85), every commit after `43deb39`. A push releases all of it over the air
 to every intercom (CLAUDE.md), so the push is W10, after its checks.
 
+**Handover, 2026-11-29 ~14:30 UTC.** For a new session, the state in one place:
+- **Two repos to push, in this order, each on the operator's go:**
+  1. esp-libs `main` at `2378e24` (the notch filter in esp-audio-support), one commit ahead of
+     `origin/main`. It goes first, because Firmware/Intercom's CI clones esp-libs `main` from
+     GitHub, and Intercom no longer builds without it.
+  2. Intercom `main`, up to the latest commit.
+- **The bench:** intercom_6 runs the v2 build of `977d7bb`.
+  - The notch is on at 223 Hz, −10 dB, Q 6, in NVS.
+  - Also in NVS: `microphone_gain_bits` 3, volume 0.8 and `volume_scale_high` −14.6.
+  - OTA is off for it in IoT Support.
+  - It has the new partition table, since a bench flash writes the build's. The boot log shows
+    `Found partition 'coredump' @ 3f0000 65536 bytes`. Then the uploader logs `No core dump
+    found to upload, error ESP_ERR_INVALID_SIZE`, which is a blank partition, as expected.
+    The fleet's old table gives the `No core dump partition found!` it always has.
+- **Uncommitted:** nothing in either repo.
+- **Temporary:** `~/bin/na`, `nb` and `noff`, the notch shortcuts from the tuning call. They
+  can go once the notch is settled.
+- **Next:** W10's bench OTA check (item 2 below). The operator turns OTA on for intercom_6, or
+  gives leave to do it with the `kubecoder:iotsupport` skill.
+
 Done and measured on the bench intercom (intercom_6, a spare production unit):
 
 - The instrumentation (W1): a serial console, a working AFE dump, mic counters, runtime AFE
@@ -43,6 +63,13 @@ Done and measured on the bench intercom (intercom_6, a spare production unit):
   holds the server's gate open from 7.5–7.8 s a minute to 0.5 s at −15 dB, Q 4, and to 1.2 s
   at −10 dB, Q 6. The operator heard the rattle go, and chose −10 dB at Q 6 by ear: −15 dB
   sounds thin.
+- **The notch is in the firmware** (W11.3: esp-libs `2378e24`, Intercom `977d7bb`).
+  - It is on by default at 223 Hz, −10 dB, Q 6.
+  - Three optional `audio_config` fields set it, `playback_notch_hz`, `_db` and `_q`. A field
+    a push leaves out keeps the unit's value, and a change applies without a restart.
+  - Checked on the bench: the first boot on the old NVS takes the default and reaches
+    `Startup complete`; changes apply live and survive a reset; a refused setting leaves the
+    notch as it was.
 - The coredump partition (W9, `aad9f1f`): in `partitions.csv` only. Each intercom gets it at
   its next USB flash; no flash round for it.
 
@@ -59,12 +86,17 @@ What the measurements left:
 
 Next, in this order:
 
-1. The notch in the firmware (W11.3): `audio_config` fields, saved, applied without a reboot,
-   on by default.
-2. W10: the bench OTA check, then the push on the operator's go.
-3. IntercomServer in this environment: its test bed learns the notch fields, and a test mode
-   in which an intercom finds its own resonance.
+1. **Done:** the notch in the firmware (W11.3).
+2. W10: the bench OTA check; then, on the operator's go, the push of esp-libs and then of
+   Intercom.
+3. IntercomServer in this environment, with MQTT access, once the operator is ready (they
+   asked to wait until the canceller and the notch were settled). Two parts:
+   - its test bed learns the notch fields;
+   - a test mode, started from the test bed, in which an intercom finds its own resonance.
+     Others may sit 10–25 Hz from 225 Hz, and Q 6 is narrow.
 4. W5.2 (ducking while the canceller is fresh), with the harness's `--fresh`.
+5. Later: the chamber echo (W11.3, item 3), and a crash on the bench, to show a core dump fits
+   64 KB and uploads (W9).
 
 ## Symptoms
 

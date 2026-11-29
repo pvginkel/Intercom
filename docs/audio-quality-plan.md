@@ -34,25 +34,36 @@ Done and measured on the bench intercom (intercom_6, a spare production unit):
   rattle. Glued, the late leaks fell 12–28 dB, and the canceller holds up to volume 0.9.
 - The volume cap (W11.2): every intercom is on `volume_scale_high` −14.6 dB at volume 0.8,
   set by the operator; the firmware defaults match (`8ca0dda`).
+- Real ChatGPT calls on the bench (2026-11-29), recorded beside the server with the harness's
+  `listen` (`340f113`). **Double talk passed** by the operator's ear: FD with `aggr` does not
+  chop the near end. **W4 is dropped**: bits 2 sent the operator's voice 10 dB quieter and
+  left the loudest leaks as they were.
+- **The case resonates at 225 Hz, and ChatGPT's voice sits on it** (W11.3). A playback notch
+  in esp-audio-support, tried from the console, stops the mic clipping. It cuts the echo that
+  holds the server's gate open from 7.5–7.8 s a minute to 0.5 s at −15 dB, Q 4, and to 1.2 s
+  at −10 dB, Q 6. The operator heard the rattle go, and chose −10 dB at Q 6 by ear: −15 dB
+  sounds thin.
+- The coredump partition (W9, `aad9f1f`): in `partitions.csv` only. Each intercom gets it at
+  its next USB flash; no flash round for it.
 
 What the measurements left:
 
 - **Symptom 1**, the first words after a boot: a fresh canceller leaks for about half a second,
   in every mode. In production that is the first call after an OTA install (W5.2).
-- **Symptom 2's remainder** is a resonance around 250 Hz in the speaker and case, which no
-  canceller removes and which a louder volume makes much worse. Ruling: cap the volume (W11).
-  On the bench much of it was a loose PCB, now glued; what remains still jumps past volume 0.5
-  (W11.1).
-- **Symptom 3** is mostly the server's mic gate (W7); slice 006 lowers it to 500. The mic gain
-  change (W4) waits on that deploy.
+- **Symptom 2's remainder** is the case's 225 Hz resonance, which no canceller removes: it
+  rattles, and the rattle's distortion is not in the reference. The volume cap (W11.2) and the
+  notch (W11.3) keep the drive under its onset. A chamber-like echo in the AFE output is left,
+  probably reverb past the canceller's ~128 ms filter.
+- **Symptom 3** is mostly the server's mic gate (W7); slice 006 lowers it to 500. At bits 3
+  the operator's voice clears 500 in 72% of its frames.
 
 Next, in this order:
 
-1. The operator's ear on the bench: a call with FD, talking over the far end (double talk), and
-   the level of their voice. This is the check `aggr` and W4 still need.
-2. Whether the coredump partition (W9) joins the release.
-3. W10: the bench OTA check, then the push on the operator's go. W4's mic gain goes to the
-   intercoms as an `audio_config` push after the release.
+1. The notch in the firmware (W11.3): `audio_config` fields, saved, applied without a reboot,
+   on by default.
+2. W10: the bench OTA check, then the push on the operator's go.
+3. IntercomServer in this environment: its test bed learns the notch fields, and a test mode
+   in which an intercom finds its own resonance.
 4. W5.2 (ducking while the canceller is fresh), with the harness's `--fresh`.
 
 ## Symptoms
@@ -224,7 +235,23 @@ Not settled by any of this (no near-end talker on the bench): double-talk choppi
 the near-end level against the server's mic gate, what NS does to recognition, and whether other
 intercoms have the 250 Hz rattle.
 
-### W4 Microphone gain and AGC (C4) — todo, after W7.1
+### W4 Microphone gain and AGC (C4) — dropped (2026-11-29)
+
+**Dropped: the fleet keeps `microphone_gain_bits` 3.** Two ChatGPT calls on the bench, 12:25
+and 12:34 UTC (`/work/scratch/echo-runs/20261129T122534Z-call1-bits3` and
+`…T123401Z-call2-bits2`), FD, `aggr`, volume 0.8, the server's gate presumed at 500:
+
+| | bits 3 | bits 2 |
+|---|---|---|
+| near end alone, out (RMS) | −27.5 dBFS (1384) | 10 dB lower |
+| its frames above the 500 gate | 72% | 40% (8 of 19 utterances never open it) |
+| far end only, out, median | | 10 dB lower |
+| loudest leak | −15 dBFS | −15 dBFS |
+| clipped mic samples, echo only | 38 | 0 |
+
+Bits 2 buys headroom and nothing against the leaks, which are the case's rattle (W11.3), and
+it costs the voice the gate needs. With the notch, bits 3 did not clip at all (W11.3). AGC
+stays at 9 dB. What follows is the original item.
 
 `microphone_gain_bits` 3 → 2: no clipping at the bench's volume (3 samples → 0) and the echo at
 the mic from +18 to +12 dB over the reference; on a like-for-like scale the canceller does
@@ -317,10 +344,20 @@ rest of it. It plays audio, so it waits for an audio session. After it,
   is already half there:** `CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH` is on, and esp-mdm's
   `ApplicationBase` (esp-libs) checks for a dump to upload at every boot. But `partitions.csv`
   has no `coredump` partition, so nothing is ever saved. intercom_3 in its #94 reset loop on the bench
-  (2026-11-29) logged `No core dump partition found!` and `Core dump write failed`. The 64 KB
-  after `ota_1` (0x3F0000–0x400000 of the 4 MB flash) fits one. A partition table reaches a
-  device only by USB flash, so it lands on each intercom at its next USB flash after a release
-  that carries it. Operator's call whether it joins W10.
+  (2026-11-29) logged `No core dump partition found!` and `Core dump write failed`.
+  **Done (`aad9f1f`, operator's ruling 2026-11-29): `partitions.csv` has a 64 KB `coredump`
+  partition** in the free space after `ota_1` (0x3F0000–0x400000 of the 4 MB flash); nothing
+  else moves, so NVS survives. It goes out with W10, but **no intercom is USB-flashed for it**:
+  each gets it at its next USB flash for another reason. Why not over the air:
+  - an OTA install writes an app slot only, never the partition table;
+  - the app could rewrite its own table (ESP-IDF 5.3+ can), but a power cut during that write
+    leaves the unit unbootable until a USB flash, the very thing to avoid.
+  The release ZIP carries `partition-table.bin` (IoT Support's `upload.sh` packs every file
+  `flasher_args.json` lists), so a USB flash from IoT Support writes the new table. On the old
+  table the firmware logs `No core dump partition found!` as before. On the new one, esp-mdm's
+  `CoreDumpUploader` finds a blank partition and logs `No core dump found to upload`. Not yet
+  checked on hardware: that a panic's dump fits 64 KB (ELF, every task) and uploads at the next
+  boot.
 - **Done (`6d74613`): a recording started with the previous one's tail**, 16–48 ms the AFE
   still held, the kind of onset artefact the voice-assistant project suspects. A recording now
   discards the AFE output of frames fed before it started; the canceller is not reset. Whether
@@ -343,8 +380,8 @@ rest of it. It plays audio, so it waits for an audio session. After it,
 
 The release is everything on local `main` after `43deb39`. Before the push:
 
-1. The operator's ear on the bench (next steps, item 2), since FD with `aggr` has not met a
-   near-end talker.
+1. **Done (2026-11-29):** the operator's ear on a ChatGPT call. FD with `aggr` does not chop
+   the near end in double talk.
 2. The bench OTA check (CLAUDE.md): OTA on for intercom_6 in IoT Support; flash the candidate
    build, let its update check find the current release, install it over the air and reach
    `Startup complete` (that proves the candidate can fetch a fix). With OTA off again, flash the
@@ -429,15 +466,91 @@ cancelled well there; 0.8 (−12.4 dB) broke it.
      W4's bits 2 gives it 6 dB of headroom.
 3. **Not needed:** the operator set the volumes and the cap on every intercom themselves.
 
-Only if the cap does not take the residual low enough: a playback high-pass around 250–300 Hz
-in esp-audio-support, or damping the case.
+### W11.3 The case's 225 Hz resonance, and a playback notch — doing
+
+**On a real call the cap was not enough.** In the first ChatGPT call (W4's table) the operator
+heard her voice rattle, and she paused as if she heard it too. In the recording's right
+channel, what went to the server, every word of hers carried an electrical-sounding buzz.
+
+**The cause: a resonance at 225 ± 1 Hz, and ChatGPT's voice sits on it.** A subagent's sweep
+analysis of the W11.1 runs and the calls (scripts in `/work/scratch/resonance/`) found:
+- one resonance on intercom_6 at 225 Hz. At volume 0.4 its response is down 3 dB at 216 and
+  230 Hz, and down 10 dB at 198 and 237 Hz;
+- the rattle starts once the server sends about −25 dBFS of 225 Hz content (sine RMS), and
+  keeps going down to about −31: it has hysteresis;
+- her 212–243 Hz band runs −22.5 dBFS at p90 and −17.1 at p99, so her F0 drives it past the
+  onset;
+- the rattle's distortion is broadband (350 Hz–8 kHz) and not in the reference, so no
+  canceller removes it. The canceller's timing is fine: the echo delay stays at 2.1 ms through
+  the calls, as on the test signal;
+- the speaker's other peaks (416, 1844, 3012 and 4206 Hz) do not distort;
+- before the PCB was glued the resonance sat nearer 250 Hz, so other units may be 10–25 Hz away.
+
+Compressing at the server (the operator's question) would not fix it: the problem is the
+energy at one frequency, and a compressor lowers everything. A narrow cut there does.
+
+**The notch, on the bench (uncommitted).**
+- esp-audio-support has a new `PeakingFilter`, an RBJ peaking biquad (6 host tests).
+- `AudioPlayer` runs it after the tone mix and before the gain. That is ahead of the I2S tap,
+  so the canceller's reference carries the notch too.
+- The firmware's console has `notch [<Hz> <dB> [<Q>]|off]`, until the next boot.
+
+Call 3, 13:20 UTC (`…T132042Z-call3-notch-toggle`, 172.8 s), bits 3, the notch at 223 Hz,
+−15 dB, Q 4, switched on and off every 15 s by `listen --toggle-notch`:
+
+| | notch off | notch on |
+|---|---|---|
+| reference, 212–243 Hz against 400–1000 Hz | −3.6 dB | −13.2 dB |
+| reference level | −43.9 dBFS | −46.1 dBFS |
+| far end only, out: median / p90 | −56.4 / −32.4 dBFS | −64.3 / −50.2 dBFS |
+| loudest 100 ms | −14.2 dBFS | −22.2 dBFS |
+| ERLE | 23.9 dB | 31.8 dB |
+| echo holding the gate open, at 500 / 1500 | 7.8 / 2.9 s a minute | 0.5 / 0.1 s a minute |
+| clipped mic samples | 151 | 0 |
+
+All five on/off pairs agree. With the notch on, the p90 runs −46 to −57 dBFS and the maximum
+−34 to −44; with it off, −29 to −40 and about −14. In the earlier smoke test without a notch,
+the spread between a run's halves was 1–4 dB. The operator heard the rattle come and go, and
+she sounds thinner with the notch on.
+
+Call 4, 13:42 UTC, the tuning (`…T134145Z-call4-notch-tune`, 155.6 s): the operator switched
+between −15 dB at Q 4 and −10 dB at Q 6 by hand, with the `na` and `nb` shortcuts, which run
+`echo_test.py notch`. `listen` reads the notch's changes from the device log. **Ruling by ear:
+−10 dB at Q 6 is clearly better**, and they kept it for the rest of the call. In the table,
+−15 dB has only 12 s, the first two switches 6–12 s apart:
+
+| | off | −15 dB, Q 4 | −10 dB, Q 6 |
+|---|---|---|---|
+| seconds (far end only) | 38.1 (20.2) | 11.6 (8.3) | 102.4 (69.1) |
+| reference, 212–243 Hz against 400–1000 Hz | −4.7 dB | −16.8 dB | −12.0 dB |
+| far end only, out: median / p90 | −55.6 / −32.4 dBFS | −64.9 / −51.7 dBFS | −59.9 / −42.7 dBFS |
+| loudest 100 ms | −12.2 dBFS | −43.6 dBFS | −17.8 dBFS |
+| far-end-only frames above −30 dBFS | 7.2% | 0 | 0.5% (16 of 3456) |
+| ERLE | 21.9 dB | 32.2 dB | 28.8 dB |
+| echo holding the gate open, at 500 / 1500 | 7.5 / 2.1 s a minute | 0 / 0 | 1.2 / 0.1 s a minute |
+| clipped mic samples with the far end playing | 368 | 0 | 0 |
+
+So the gentler notch keeps most of the gain, and a few leaks come back: the gate is held open
+1.2 s a minute instead of 7.5. The mic also clipped at 0.8 s and 15.6 s, with no far end (the
+start of each of the call's two recordings), and for 143 ms at 155.3 s, the call's last second,
+with the far end at −50 dBFS: neither is echo.
+
+To do:
+1. **Into the firmware.** Optional `audio_config` fields `playback_notch_hz`, `_db` and `_q`:
+   a missing field keeps the unit's current value, as the test bed does not know them yet. They
+   are saved to NVS and applied at once, without a reboot. The default is 223 Hz, −10 dB, Q 6.
+   A refused setting must leave the notch as it was (the bench console turns it off).
+2. **Per unit:** the test mode (next steps, item 3) finds each intercom's resonance, since
+   others may sit 10–25 Hz away and Q 6 is narrow.
+3. **The chamber echo:** a reverb the operator hears in the AFE output, probably past the
+   canceller's ~128 ms filter. Minor; for later.
 
 
 ## Needs the operator
 
 - An OK for each audio session on the bench (W8's DMA, W5.2): the speaker plays.
-- W9: whether the coredump partition joins the release.
-- W3/W4: a call on the bench intercom, talking over the far end, and the level of their voice.
+- W11.3: whether the notch ships in this release, on by default; and whether its esp-libs
+  change is committed from here or from esp-libs's own environment.
 - W7: the rulings the voice-assistant project puts to them.
 - W10: OTA on for intercom_6 for the OTA check, and the push.
 
@@ -454,3 +567,7 @@ in esp-audio-support, or damping the case.
   request (11:57–12:04, 0.4–1.0): the late leaks fell 12–28 dB. The operator capped the volume
   at the old 0.7 (−14.6 dB) and set every intercom to 0.8 (W11.2); `8ca0dda` makes those the
   defaults.
+- 2026-11-29 afternoon: four ChatGPT calls on the bench, with `listen` (`340f113`). Double talk
+  passed; W4 dropped. The rattle was a 225 Hz case resonance under ChatGPT's F0; a playback notch
+  from the console took it out (call 3), and the operator chose −10 dB at Q 6 by ear (call 4).
+  W9's coredump partition went into `partitions.csv` only (`aad9f1f`).

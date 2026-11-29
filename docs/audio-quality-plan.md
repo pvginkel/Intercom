@@ -44,12 +44,12 @@ with `aggr`, the volume cap and the notch at 223 Hz, −10 dB, Q 6.
     The fleet's old table gives the `No core dump partition found!` it always has.
 - **The coredump partition over the air is parked** (operator, 2026-11-29): see W9.
 - **Uncommitted:** nothing of this plan's, in either repo.
-- **Temporary:** `~/bin/na`, `nb` and `noff`, the notch shortcuts from the tuning call. They
-  can go now that the test web's Calibrate tunes the notch per unit (next steps, item 3).
-- **Found on the bench, not fixed:** one failed DNS lookup at boot panics the intercom. At a
-  restart during Calibrate, intercom_6 could not resolve `auth.ginbov.nl`, and esp-mdm's
-  `ApplicationBase.cpp:81`, `ESP_ERROR_CHECK(load_device_configuration())`, aborted it (core
-  dump, reboot). A boot should retry instead.
+- **The notch shortcuts from the tuning call** (`~/bin/na`, `nb`, `noff`) are deleted: the test
+  web's Calibrate tunes the notch per unit (next steps, item 3).
+- **Found on the bench, not fixed (ICOM-8):** one failed DNS lookup at boot panics the
+  intercom. At a restart during Calibrate, intercom_6 could not resolve `auth.ginbov.nl`, and
+  esp-mdm's `ApplicationBase.cpp:81`, `ESP_ERROR_CHECK(load_device_configuration())`, aborted
+  it (core dump, reboot). A boot should retry instead.
 - **The environment holds the `iotsupport-agent` secret** (`295d26d`), for Enable OTA on the
   bench.
 - **Next, when the operator comes back to it:** Calibrate each intercom and OK its notch in the

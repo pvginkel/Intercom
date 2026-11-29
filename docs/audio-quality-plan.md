@@ -13,7 +13,7 @@ suppressor on, and stop the AGC from lifting the leftover echo (symptoms 1 and 2
 microphone gain if the test shows clipping (2 and 3); and, server-side, lower IntercomServer's
 ChatGPT mic gate, which today throws away quiet speech (3). Release only after a bench OTA check.
 
-## Where it stands (end of 2026-11-28)
+## Where it stands (2026-11-29)
 
 **Nothing is pushed.** Everything below is committed on local `main` in the Intercom environment
 (pvginkel-intercom-2c5e85), every commit after `43deb39`. A push releases all of it over the air
@@ -30,6 +30,7 @@ Done and measured on the bench intercom (intercom_6, a spare production unit):
   (`6d74613`), the old branch's L4, L5 and L8 (`13ccb48`), and mic settings applying without a
   reboot (`f642f3a`).
 - The server-side items went to Pilot's `intercom-voice-assistant` project (W7).
+- The volume knee (W11.1, 2026-11-29): FD holds up to 0.6 of today's scale and breaks at 0.7.
 
 What the measurements left:
 
@@ -37,15 +38,17 @@ What the measurements left:
   in every mode. In production that is the first call after an OTA install (W5.2).
 - **Symptom 2's remainder** is a resonance around 250 Hz in the speaker and case, which no
   canceller removes and which a louder volume makes much worse. Ruling: cap the volume (W11).
+  A cap lowers the leak about 2 dB per dB but doesn't remove it.
 - **Symptom 3** is mostly the server's mic gate (W7); slice 006 lowers it to 500. The mic gain
   change (W4) waits on that deploy.
 
 Next, in this order:
 
-1. W11.1: measure the cancelling's knee at volume 0.4–0.7 (plays audio: the operator's OK).
+1. W11.2: the operator picks the cap; −19 dB is recommended. Then W11.3 reads the production
+   intercoms' volumes and NVS.
 2. The operator's ear on the bench: a call with FD, talking over the far end (double talk), and
    the level of their voice. This is the check `aggr` and W4 still need.
-3. W11.2 and W11.3: pick the cap and read the production intercoms' volumes.
+3. Whether the coredump partition (W9) joins the release.
 4. W10: the bench OTA check, then the push on the operator's go. W11's cap and W4's mic gain go
    to the intercoms as `audio_config` pushes after the release.
 5. W5.2 (ducking while the canceller is fresh), with the harness's `--fresh`.
@@ -308,8 +311,14 @@ rest of it. It plays audio, so it waits for an audio session. After it,
   out-of-memory line. So in daily use C3 hits the first call after an OTA install, which on
   2026-11-28, a day of several releases, was often.
 - The two fleet-wide PANICs have an unknown cause: the panic output is not forwarded, only the
-  next boot's `ESP_RST_PANIC`. A common trigger (Wi-Fi, the broker) is likely. Worth a core dump
-  to flash, reported at the next boot, so the next one can be decoded.
+  next boot's `ESP_RST_PANIC`. A common trigger (Wi-Fi, the broker) is likely. **The core dump
+  is already half there:** `CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH` is on, and esp-mdm's
+  `ApplicationBase` (esp-libs) checks for a dump to upload at every boot. But `partitions.csv`
+  has no `coredump` partition, so nothing is ever saved. intercom_3 in its #94 reset loop on the bench
+  (2026-11-29) logged `No core dump partition found!` and `Core dump write failed`. The 64 KB
+  after `ota_1` (0x3F0000–0x400000 of the 4 MB flash) fits one. A partition table reaches a
+  device only by USB flash, so it lands on each intercom at its next USB flash after a release
+  that carries it. Operator's call whether it joins W10.
 - **Done (`6d74613`): a recording started with the previous one's tail**, 16–48 ms the AFE
   still held, the kind of onset artefact the voice-assistant project suspects. A recording now
   discards the AFE output of frames fed before it started; the canceller is not reset. Whether
@@ -359,14 +368,43 @@ playback; the A/B's level was louder than an intercom needs. The A/B ran at the 
 0.6 with `volume_scale_low` −30 and `volume_scale_high` −8 dB, which is −16.8 dB, and FD
 cancelled well there; 0.8 (−12.4 dB) broke it.
 
-1. Measure the knee with the harness at volume 0.4, 0.5, 0.6 and 0.7 on FD (plays audio: the
-   operator's OK first).
-2. Cap below the knee, most simply by lowering `volume_scale_high` from −8 dB so that 1.0 lands
-   at or under today's 0.6 (≈ −17 dB), which keeps Home Assistant's 0–1 range whole. It is an
-   NVS field, so it goes to each intercom as an `audio_config` push (a reboot each, until W5.1
-   applies it live) or as a firmware default plus a one-time migration.
+1. **Done (2026-11-29): the knee is between 0.6 and 0.7.** Runs 11:39–11:46 UTC in
+   `/work/scratch/echo-runs/20261129T11*-knee-*`: FD, `aggr`, filter 4, AGC 9 dB,
+   `microphone_gain_bits` 2 (W4's value, so that mic clipping does not blur the speaker's knee),
+   settled canceller. The 0.6 column is the repeat: the first 0.6 run came right after a boot, so
+   its canceller was fresh, and it caught a sound in the room. AFE output in dBFS.
+
+   | volume (playback gain, dB) | 0.4 (−21.2) | 0.5 (−19.0) | 0.6 (−16.8) | 0.7 (−14.6) |
+   |---|---|---|---|---|
+   | speech A 0–0.5 s, mean | −58 | −56 | −54 | −45 |
+   | speech A 0.5–2 s, loudest 100 ms | −59 | −58 | −53 | −35 |
+   | ERLE speech A 0.5–2 s (dB) | 36 | 39 | 36 | 20 |
+   | speech A 2 s–end, loudest 100 ms | −34 | −28 | −23 | −19 |
+   | speech B 2 s–end, loudest 100 ms | −28 | −23 | −19 | −16 |
+   | sweep, 250 Hz band | −21 | −17 | −15 | −13 |
+   | ERLE at 250 Hz (dB) | −2 | −3 | −3 | −3 |
+   | mic peak | −10 | −8 | −6 | −4 |
+
+   - Up to 0.6 the canceller holds (ERLE ~36 dB after the first half second). At 0.7 that ERLE
+     halves and the leaks in the first 2 s rise 18 dB. The A/B's 0.8 was past the same knee.
+   - **The 250 Hz leak has no knee.** The canceller removes nothing there at any volume, and the
+     late leaks grow about 2 dB per dB of volume. A cap lowers them but doesn't remove them: at
+     0.4 they still reach −28 to −34 dBFS.
+   - No mic clipping at any volume with bits 2. The 250 Hz coupling is 2 dB lower than in the
+     A/B (18.7 against 20.5 dB), probably because the board was moved, so don't compare
+     these runs with the A/B's dB for dB.
+2. **Needs operator: the cap.** Recommended: `volume_scale_high` −8 → −19 dB, so that 1.0 plays
+   at today's 0.5. That is 4.4 dB under the volume that broke, the late leaks are 4–5 dB lower
+   than at 0.6, and the A/B's 0.6 was louder than an intercom needs (the operator, 2026-11-28).
+   The alternative, −17 (today's 0.6), is 2 dB louder with 2.2 dB of margin. Lowering only the
+   high end keeps Home Assistant's 0–1 range whole (the field is a float). It is an NVS field:
+   a device whose NVS has never held it uses the firmware default (`Device.cpp:316`), so
+   changing that default reaches it with the release. The rest take an `audio_config` push (a
+   reboot each, until W5.1 applies it live). W11.3 says which is which.
 3. Read each production intercom's `volume` and `audio_config` from its retained MQTT state
-   (IoT Support's device logs did not show them) and say which ones the cap turns down.
+   (IoT Support's device logs did not show them) and say which ones the cap turns down and
+   which already hold `volume_scale_high` in NVS. This environment has no MQTT client or
+   broker credential yet.
 
 Only if the cap does not take the residual low enough: a playback high-pass around 250–300 Hz
 in esp-audio-support, or damping the case.
@@ -374,7 +412,8 @@ in esp-audio-support, or damping the case.
 
 ## Needs the operator
 
-- An OK for each audio session on the bench (W11.1, W8's DMA, W5.2): the speaker plays.
+- An OK for each audio session on the bench (W8's DMA, W5.2): the speaker plays.
+- W11.2: the cap. W9: whether the coredump partition joins the release.
 - W3/W4: a call on the bench intercom, talking over the far end, and the level of their voice.
 - W7: the rulings the voice-assistant project puts to them.
 - W10: OTA on for intercom_6 for the OTA check, and the push.
@@ -386,3 +425,6 @@ in esp-audio-support, or damping the case.
   runs, 20:48–21:17 UTC), after which the operator called off audio for the evening; FD became the
   default; W8 and W9 items and W5.1's first part done without audio. Server items to Pilot. The
   operator ruled W11: cap the volume.
+- 2026-11-29: the bench had intercom_3 on it in the #94 reset loop, which showed that no core
+  dump is ever saved (W9). With intercom_6 back, W11.1 ran 5 runs (11:39–11:46 UTC, the
+  operator's OK): the knee is between 0.6 and 0.7, and −19 dB is the recommended cap.

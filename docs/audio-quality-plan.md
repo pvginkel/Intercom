@@ -45,11 +45,15 @@ with `aggr`, the volume cap and the notch at 223 Hz, −10 dB, Q 6.
 - **The coredump partition over the air is parked** (operator, 2026-11-29): see W9.
 - **Uncommitted:** nothing of this plan's, in either repo.
 - **Temporary:** `~/bin/na`, `nb` and `noff`, the notch shortcuts from the tuning call. They
-  can go once the test mode tunes the notch per unit.
+  can go now that the test web's Calibrate tunes the notch per unit (next steps, item 3).
+- **Found on the bench, not fixed:** one failed DNS lookup at boot panics the intercom. At a
+  restart during Calibrate, intercom_6 could not resolve `auth.ginbov.nl`, and esp-mdm's
+  `ApplicationBase.cpp:81`, `ESP_ERROR_CHECK(load_device_configuration())`, aborted it (core
+  dump, reboot). A boot should retry instead.
 - **The environment holds the `iotsupport-agent` secret** (`295d26d`), for Enable OTA on the
   bench.
-- **Next, when the operator comes back to it:** the test mode that tunes the notch per unit
-  (next steps, item 3), which the operator's other session is building; then W5.2 or ICOM-6.
+- **Next, when the operator comes back to it:** Calibrate each intercom and OK its notch in the
+  test web (next steps, item 3), once IntercomServer's commits are pushed; then W5.2 or ICOM-6.
   The other open items are in ICOM-7.
 
 Done and measured on the bench intercom (intercom_6, a spare production unit):
@@ -101,11 +105,26 @@ Next, in this order:
 
 1. **Done:** the notch in the firmware (W11.3).
 2. **Done:** W10, the release (2026-11-29).
-3. IntercomServer in this environment, with MQTT access: started by the operator in a
-   separate session (2026-11-29). Two parts:
-   - its test bed learns the notch fields;
-   - a test mode, started from the test bed, in which an intercom finds its own resonance.
-     Others may sit 10–25 Hz from 225 Hz, and Q 6 is narrow.
+3. **Done (2026-11-29), unpushed in IntercomServer:** the test web (IntercomTestWeb) has the
+   notch fields in its Audio Configuration dialog, and a **Calibrate** button beside them.
+   - **The measurement.** Calibrate switches the intercom's processing off (the AFE, both auto
+     volumes and the notch), at volume 0.8, which costs two restarts. It plays three
+     exponential sweeps, 80–2000 Hz at −30 dBFS, and records the raw mic. It finds the peak in
+     150–350 Hz by Farina deconvolution, then restores the intercom exactly.
+   - **The proposal.** It fits the firmware's own peaking filter to the peak: frequency, gain
+     and Q. The gain is capped at −10 dB, and a capped notch is centred on the detected peak.
+     A peak under 6 dB of prominence gives "off" (0 dB).
+   - **OK and Cancel.** The popup plots the response, with and without the proposed notch. OK
+     saves all three fields; Cancel saves nothing.
+   - **Per unit, so far** (nothing saved yet; every unit still runs 223 Hz, −10 dB, Q 6):
+
+     | Unit | Peak | Proposal | Peak with the notch |
+     |---|---|---|---|
+     | intercom_6 | 227 Hz, +14.5 dB, prominence 21 dB | 227 Hz, −10 dB, Q 7.6 | +4.5 dB |
+     | intercom_10 | 245 Hz, +5.4 dB, prominence 7.6 dB | 243 Hz, −6.4 dB, Q 6.6 | −0.8 dB |
+     | intercom_9 | none, flat to ±1 dB over 210–350 Hz | off | — |
+
+   - **Parked (operator, 2026-11-29):** a louder sweep that finds where a unit starts to rattle.
 4. W5.2 (ducking while the canceller is fresh), with the harness's `--fresh`.
 5. Later: the chamber echo (W11.3, item 3), and a crash on the bench, to show a core dump fits
    64 KB and uploads (W9).
@@ -615,8 +634,9 @@ To do:
    `audio_config` fields `playback_notch_hz`, `_db` and `_q`, saved, applied without a reboot,
    223 Hz, −10 dB, Q 6 by default; a refused setting leaves the notch as it was. On the bench, the
    first boot on the old NVS took the defaults, and an `audio_config` without the fields kept them.
-2. **Per unit:** the test mode (next steps, item 3) finds each intercom's resonance, since
-   others may sit 10–25 Hz away and Q 6 is narrow.
+2. **Per unit — built (2026-11-29):** the test web's Calibrate finds each intercom's resonance
+   and proposes its notch (next steps, item 3). intercom_10's sits at 245 Hz, and intercom_9 has
+   none. Saving each unit's notch is the operator's.
 3. **The chamber echo:** a reverb the operator hears in the AFE output, probably past the
    canceller's ~128 ms filter. Minor; for later.
 
@@ -655,3 +675,7 @@ project's environments share, and is pushed from here.
   17:17 UTC all eight intercoms with OTA on ran `676abb5` (W10 done). Then the main task's stack
   went to 8192 bytes for more margin, which passed its own bench OTA check, unpushed. The
   operator paused the plan, now tracked as ICOM-7.
+- 2026-11-29 night: IntercomServer's test web gained Calibrate, which measures each intercom's
+  resonance and proposes its notch (next steps, item 3). Run on intercom_6, intercom_9 and
+  intercom_10: intercom_9 has no resonance, and intercom_10's sits at 245 Hz. The rattle test
+  with louder sweeps is parked.

@@ -32,6 +32,8 @@ Done and measured on the bench intercom (intercom_6, a spare production unit):
 - The server-side items went to Pilot's `intercom-voice-assistant` project (W7).
 - The volume series (W11.1, 2026-11-29, run twice): a loose PCB was much of the 250 Hz
   rattle. Glued, the late leaks fell 12–28 dB, and the canceller holds up to volume 0.9.
+- The volume cap (W11.2): every intercom is on `volume_scale_high` −14.6 dB at volume 0.8,
+  set by the operator; the firmware defaults match (`8ca0dda`).
 
 What the measurements left:
 
@@ -46,14 +48,12 @@ What the measurements left:
 
 Next, in this order:
 
-1. W11.2: the operator picks the cap; −19 dB is recommended. Then W11.3 reads the production
-   intercoms' volumes and NVS.
-2. The operator's ear on the bench: a call with FD, talking over the far end (double talk), and
+1. The operator's ear on the bench: a call with FD, talking over the far end (double talk), and
    the level of their voice. This is the check `aggr` and W4 still need.
-3. Whether the coredump partition (W9) joins the release.
-4. W10: the bench OTA check, then the push on the operator's go. W11's cap and W4's mic gain go
-   to the intercoms as `audio_config` pushes after the release.
-5. W5.2 (ducking while the canceller is fresh), with the harness's `--fresh`.
+2. Whether the coredump partition (W9) joins the release.
+3. W10: the bench OTA check, then the push on the operator's go. W4's mic gain goes to the
+   intercoms as an `audio_config` push after the release.
+4. W5.2 (ducking while the canceller is fresh), with the harness's `--fresh`.
 
 ## Symptoms
 
@@ -357,7 +357,7 @@ The release is everything on local `main` after `43deb39`. Before the push:
 3. The push, on the operator's go; then watch the intercoms' `Startup complete` in IoT
    Support's device logs.
 
-### W11 Playback nonlinearity (symptom 2's remainder) — todo: cap the volume
+### W11 Playback nonlinearity (symptom 2's remainder) — done: a loose PCB glued, the volume capped
 
 The loudest residual left with FD is the ~250 Hz nonlinearity, and volume 0.8 makes it far
 worse. The operator heard it during the A/B as a resonance at the start of the sweep (its
@@ -416,21 +416,18 @@ cancelled well there; 0.8 (−12.4 dB) broke it.
      coupling at 250 Hz was 20.5 dB.
    - Other intercoms are in the same case, so a loose PCB in any of them would rattle the
      same way.
-2. **Needs operator: the cap.** Recommended, still after the glue: `volume_scale_high` −8 → −19
-   dB, so that 1.0 plays at today's 0.5. It is the loudest volume before the late leaks jump.
-   At the fleet's bits 3 it keeps the mic peak ~4 dB under full scale (0.6 is within 1 dB). And
-   the A/B's 0.6 was louder than an intercom needs (the operator, 2026-11-28). The alternative,
-   −17 (today's 0.6), is 2 dB louder, has the late leaks 19 dB higher in speech A, and is at the
-   edge of clipping until W4. Once W4's bits 2 is in, a higher cap is defensible for a glued
-   unit, since the canceller holds up to 0.9. Lowering only the high end keeps Home Assistant's
-   0–1 range whole (the field is a float). It is an NVS field: a device whose NVS has never held
-   it uses the firmware default (`Device.cpp:316`), so changing that default reaches it with the
-   release. The rest take an `audio_config` push (a reboot each, until W5.1 applies it live).
-   W11.3 says which is which.
-3. Read each production intercom's `volume` and `audio_config` from its retained MQTT state
-   (IoT Support's device logs did not show them) and say which ones the cap turns down and
-   which already hold `volume_scale_high` in NVS. This environment has no MQTT client or
-   broker credential yet.
+2. **Done (2026-11-29): the cap is today's 0.7, `volume_scale_high` −8 → −14.6 dB (operator's
+   ruling).** I had recommended −19 dB, the loudest volume before the glued unit's late leaks
+   jump. The operator pushed the new `audio_config` to every intercom, intercom_6 included
+   (12:14 UTC on the bench: a reboot, then `Volume scale high: -14.6`), and set every
+   intercom's volume to 0.8 in Home Assistant, which is −17.7 dB: 0.9 dB under the old 0.6.
+   `8ca0dda` makes the same values the firmware defaults (volume 0.8, −14.6 dB), for a unit
+   whose NVS is empty. Every deployed unit has both in NVS, since each save writes the whole
+   configuration.
+   - At the fleet's `microphone_gain_bits` 3, the mic peak at 0.8 is ~−2 dBFS, and it reaches
+     full scale toward 1.0 (−14.6 dB is where the glued unit peaked at −5 dBFS with bits 2).
+     W4's bits 2 gives it 6 dB of headroom.
+3. **Not needed:** the operator set the volumes and the cap on every intercom themselves.
 
 Only if the cap does not take the residual low enough: a playback high-pass around 250–300 Hz
 in esp-audio-support, or damping the case.
@@ -439,7 +436,7 @@ in esp-audio-support, or damping the case.
 ## Needs the operator
 
 - An OK for each audio session on the bench (W8's DMA, W5.2): the speaker plays.
-- W11.2: the cap. W9: whether the coredump partition joins the release.
+- W9: whether the coredump partition joins the release.
 - W3/W4: a call on the bench intercom, talking over the far end, and the level of their voice.
 - W7: the rulings the voice-assistant project puts to them.
 - W10: OTA on for intercom_6 for the OTA check, and the push.
@@ -454,5 +451,6 @@ in esp-audio-support, or damping the case.
 - 2026-11-29: the bench had intercom_3 on it in the #94 reset loop, which showed that no core
   dump is ever saved (W9). With intercom_6 back, W11.1 ran 5 runs (11:39–11:46 UTC, the
   operator's OK). In between, the operator glued a loose PCB back. Then 8 more at the operator's
-  request (11:57–12:04, 0.4–1.0): the late leaks fell 12–28 dB. −19 dB stays the recommended
-  cap.
+  request (11:57–12:04, 0.4–1.0): the late leaks fell 12–28 dB. The operator capped the volume
+  at the old 0.7 (−14.6 dB) and set every intercom to 0.8 (W11.2); `8ca0dda` makes those the
+  defaults.

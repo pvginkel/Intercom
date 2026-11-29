@@ -1,5 +1,8 @@
 # Coredump partition over the air — plan
 
+**Parked (operator, 2026-11-29): not now.** The audio release ships the partition in
+`partitions.csv` only, and each intercom gets it at its next USB flash. Nothing below is built.
+
 Written 2026-11-29. It puts the 64 KB `coredump` partition, which `partitions.csv` gained in
 the audio plan's W9 (`aad9f1f`), onto every intercom without a USB flash, and then takes the
 code out again.

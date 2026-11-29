@@ -19,13 +19,15 @@ ChatGPT mic gate, which today throws away quiet speech (3). Release only after a
 (pvginkel-intercom-2c5e85), every commit after `43deb39`. A push releases all of it over the air
 to every intercom (CLAUDE.md), so the push is W10, after its checks.
 
-**Handover, 2026-11-29 ~14:30 UTC.** For a new session, the state in one place:
+**Handover, 2026-11-29 ~17:30 UTC.** For a new session, the state in one place:
 - **Two repos to push, in this order, each on the operator's go:**
   1. esp-libs `main` at `2378e24` (the notch filter in esp-audio-support), one commit ahead of
      `origin/main`. It goes first, because Firmware/Intercom's CI clones esp-libs `main` from
-     GitHub, and Intercom no longer builds without it.
+     GitHub, and Intercom no longer builds without it. The library's notch is off by default and
+     esp-libs has no CI of its own, so no other firmware changes until it is next built.
   2. Intercom `main`, up to the latest commit.
-- **The bench:** intercom_6 runs the v2 build of `977d7bb`.
+- **The bench:** intercom_6 runs a v2 build of `977d7bb`'s code. It reports version `ac4ab6e`,
+  because an incremental build does not reconfigure.
   - The notch is on at 223 Hz, −10 dB, Q 6, in NVS.
   - Also in NVS: `microphone_gain_bits` 3, volume 0.8 and `volume_scale_high` −14.6.
   - OTA is off for it in IoT Support.
@@ -33,11 +35,12 @@ to every intercom (CLAUDE.md), so the push is W10, after its checks.
     `Found partition 'coredump' @ 3f0000 65536 bytes`. Then the uploader logs `No core dump
     found to upload, error ESP_ERR_INVALID_SIZE`, which is a blank partition, as expected.
     The fleet's old table gives the `No core dump partition found!` it always has.
+- **The coredump partition over the air is parked** (operator, 2026-11-29): see W9.
 - **Uncommitted:** nothing in either repo.
 - **Temporary:** `~/bin/na`, `nb` and `noff`, the notch shortcuts from the tuning call. They
-  can go once the notch is settled.
-- **Next:** W10's bench OTA check (item 2 below). The operator turns OTA on for intercom_6, or
-  gives leave to do it with the `kubecoder:iotsupport` skill.
+  can go once the test mode tunes the notch per unit.
+- **Next:** W10's bench OTA check (W10, item 3). It needs the `iotsupport-agent` secret,
+  which `295d26d` adds to the environment from its next restart.
 
 Done and measured on the bench intercom (intercom_6, a spare production unit):
 
@@ -89,8 +92,8 @@ Next, in this order:
 1. **Done:** the notch in the firmware (W11.3).
 2. W10: the bench OTA check; then, on the operator's go, the push of esp-libs and then of
    Intercom.
-3. IntercomServer in this environment, with MQTT access, once the operator is ready (they
-   asked to wait until the canceller and the notch were settled). Two parts:
+3. IntercomServer in this environment, with MQTT access: started by the operator in a
+   separate session (2026-11-29). Two parts:
    - its test bed learns the notch fields;
    - a test mode, started from the test bed, in which an intercom finds its own resonance.
      Others may sit 10–25 Hz from 225 Hz, and Q 6 is narrow.
@@ -380,11 +383,10 @@ rest of it. It plays audio, so it waits for an audio session. After it,
   **Done (`aad9f1f`, operator's ruling 2026-11-29): `partitions.csv` has a 64 KB `coredump`
   partition** in the free space after `ota_1` (0x3F0000–0x400000 of the 4 MB flash); nothing
   else moves, so NVS survives. It goes out with W10. An OTA install writes an app slot only,
-  never the partition table, so **getting it onto the intercoms over the air is planned in
-  [coredump-partition-ota-plan](coredump-partition-ota-plan.md)** (operator, 2026-11-29: the
-  worst case, a USB flash of every intercom, is what the partition needs anyway). One release
-  has esp-mdm add it to each intercom's table at boot, and a second removes that code. The
-  release ZIP carries `partition-table.bin` (IoT Support's `upload.sh` packs every file
+  never the partition table, so each intercom gets the partition at its next USB flash. A way
+  to add it over the air is written up in
+  [coredump-partition-ota-plan](coredump-partition-ota-plan.md), and **parked** (operator,
+  2026-11-29: not now). The release ZIP carries `partition-table.bin` (IoT Support's `upload.sh` packs every file
   `flasher_args.json` lists), so a USB flash from IoT Support writes the new table. On the old
   table the firmware logs `No core dump partition found!` as before. On the new one, esp-mdm's
   `CoreDumpUploader` finds a blank partition and logs `No core dump found to upload`. Not yet
@@ -414,17 +416,31 @@ The release is everything on local `main` after `43deb39`. Before the push:
 
 1. **Done (2026-11-29):** the operator's ear on a ChatGPT call. FD with `aggr` does not chop
    the near end in double talk.
-2. The bench OTA check (CLAUDE.md): OTA on for intercom_6 in IoT Support; flash the candidate
-   build, let its update check find the current release, install it over the air and reach
-   `Startup complete` (that proves the candidate can fetch a fix). With OTA off again, flash the
-   candidate back for the rest:
-   - `tasks`: `main`'s stack high-water with OTA on (1972 of 6144 left with OTA off);
-   - FD's 32 ms reads from boot on a real stream: no `mic_rx_overflows`, no underruns;
-   - the console's primary USB-Serial-JTAG with no host: a unit on a charger, not a PC, boots
-     and streams normally (read from the IDF source, never tested unplugged);
-   - the v1 build is untested on hardware (it differs from v2 in Wi-Fi TX power only).
-3. The push, on the operator's go; then watch the intercoms' `Startup complete` in IoT
-   Support's device logs.
+2. **Done (2026-11-29): the build and the gates at HEAD.** v1 and v2 build, esp-audio-support's
+   59 host tests pass, and lint is clean (arch-validate, clang-format).
+3. The bench OTA check (CLAUDE.md). The operator gave leave to switch Enable OTA for intercom_6
+   with the `kubecoder:iotsupport` skill (2026-11-29); each switch restarts the unit.
+   - OTA on: the candidate's update check finds `43deb39`, installs it over the air, and
+     `43deb39` reaches `Startup complete`. That proves the candidate can fetch a fix.
+   - During the download, `tasks` on the console gives `main`'s stack high-water with OTA on
+     (1972 of 6144 left with OTA off). The TLS handshake is done once `Downloading new
+     firmware` is logged: the check and the download are one HTTPS request.
+   - OTA off again, and the candidate flashed back.
+4. **Done without new hardware work:**
+   - FD's 32 ms reads from boot on a real stream. Every `audio_stats` line from the bench's A/B
+     and the four calls (109) has 0 `output_underruns` and 0 `mic_rx_overflows`. The stream's
+     own `underruns` (1–5 in a call) count the server's packets running dry within the grace,
+     not the DMA.
+   - The console's primary USB-Serial-JTAG with no host, by IDF 5.5.3's source. The VFS write
+     returns at once when `usb_serial_jtag_is_connected()` is false, which it is a few ticks
+     after the host's last SOF. With a host that does not read, the driver waits at most 50 ms
+     once, then drops output without waiting until the port drains. Never tested on a charger.
+   - The v1 build stays untested on hardware: it differs from v2 in Wi-Fi TX power only.
+5. The push, on the operator's go: esp-libs `main` first, then Intercom. Follow the build with
+   `track_build.py Firmware/Intercom --hash <sha>`. The eight intercoms with OTA on (3, 4, 5,
+   7, 9, 10, 11 and 12, all on `43deb39`) install at once, since an upload restarts them. Then,
+   in Elasticsearch, each shows the new version and `Startup complete`. intercom_1 has OTA off
+   and keeps `43deb39`.
 
 ### W11 Playback nonlinearity (symptom 2's remainder) — done: a loose PCB glued, the volume capped
 
@@ -581,10 +597,12 @@ To do:
 ## Needs the operator
 
 - An OK for each audio session on the bench (W8's DMA, W5.2): the speaker plays.
-- W11.3: whether the notch ships in this release, on by default; and whether its esp-libs
-  change is committed from here or from esp-libs's own environment.
 - W7: the rulings the voice-assistant project puts to them.
-- W10: OTA on for intercom_6 for the OTA check, and the push.
+- W10: the go for each push, esp-libs and then Intercom.
+
+Settled 2026-11-29: the notch ships in this release, on by default, and a test mode tunes it
+per unit (next steps, item 3). Its esp-libs commit was made from here, in the clone this
+project's environments share, and is pushed from here.
 
 ## Progress log
 
@@ -603,3 +621,7 @@ To do:
   passed; W4 dropped. The rattle was a 225 Hz case resonance under ChatGPT's F0; a playback notch
   from the console took it out (call 3), and the operator chose −10 dB at Q 6 by ear (call 4).
   W9's coredump partition went into `partitions.csv` only (`aad9f1f`).
+- 2026-11-29 evening: the notch went into the firmware (W11.3). The coredump partition over the
+  air was planned and parked. W10's gates pass at HEAD, and two of its checks were settled from
+  the logs and IDF's source. The operator gave leave to switch Enable OTA on the bench intercom
+  for the OTA check.

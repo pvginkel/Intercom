@@ -32,9 +32,15 @@ tools:
 
 # The broker login IntercomTestWeb takes as MQTT_USERNAME and MQTT_PASSWORD, under other names (as
 # in IntercomServer's own config.yaml) so that nothing else started here logs in to the prd broker.
+#
+# IoT Support's admin API, through the Keycloak client iotsupport-agent (the kubecoder:iotsupport
+# skill): Enable OTA on the bench intercom for the bench OTA check, with the operator's leave
+# (2026-11-29).
 secrets:
   INTERCOM_TEST_MQTT_USERNAME: mosquitto-username
   INTERCOM_TEST_MQTT_PASSWORD: mosquitto-password
+  IOTSUPPORT_CLIENT_ID: iotsupport-agent-client-id
+  IOTSUPPORT_CLIENT_SECRET: iotsupport-agent-client-secret
 
 preamble:
   instructions: |

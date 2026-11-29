@@ -9,6 +9,10 @@
 repos:
   - url: https://github.com/pvginkel/esp-libs
     shared: true
+  # IntercomServer, for its IntercomTestWeb: the browser harness that simulates intercoms against
+  # the real server and the real devices, here to drive the firmware on the bench from a browser.
+  # Its own project.yaml setup (ffmpeg and a restore in the dotnet sidecar) runs at pod start.
+  - url: https://github.com/pvginkel/IntercomServer
 
 capabilities:
   github: rw
@@ -22,6 +26,15 @@ tools:
   - use: native
   # arch-validate, the architecture artifact's lint gate.
   - use: aac-tools
+  # The .NET SDK, for IntercomServer and its IntercomTestWeb. The SPA builds in the dev container,
+  # which has Node; the backend runs here with -p:SkipSpaBuild=true.
+  - use: dotnet
+
+# The broker login IntercomTestWeb takes as MQTT_USERNAME and MQTT_PASSWORD, under other names (as
+# in IntercomServer's own config.yaml) so that nothing else started here logs in to the prd broker.
+secrets:
+  INTERCOM_TEST_MQTT_USERNAME: mosquitto-username
+  INTERCOM_TEST_MQTT_PASSWORD: mosquitto-password
 
 preamble:
   instructions: |
@@ -61,4 +74,25 @@ ports:
     type: udp
   - name: echo-dump
     port: 5102
+    type: udp
+  # IntercomTestWeb on :8081, as https://intercom-test.<env-id>.home. TLS is offloaded because the
+  # browser grants the microphone over HTTPS only.
+  - name: intercom-test
+    port: 8081
+    type: http
+    sslOffload: true
+  # Its simulated devices' audio, one port per device, on the load-balancer address for the same
+  # reason as the echo test's. The echo test holds 5101 and 5102, so these are 5103-5106, not the
+  # 5101-5104 IntercomServer's own environment uses: run the app with SIM_UDP_PORTS=5103-5106.
+  - name: sim-audio-1
+    port: 5103
+    type: udp
+  - name: sim-audio-2
+    port: 5104
+    type: udp
+  - name: sim-audio-3
+    port: 5105
+    type: udp
+  - name: sim-audio-4
+    port: 5106
     type: udp

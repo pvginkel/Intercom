@@ -18,6 +18,9 @@
     {
       "path": "../esp-libs/esp-mdm",
     },
+    {
+      "path": "../IntercomServer",
+    },
   ],
   "settings": {
     "files.associations": {

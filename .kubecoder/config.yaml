@@ -30,8 +30,13 @@ tools:
   # which has Node; the backend runs here with -p:SkipSpaBuild=true.
   - use: dotnet
 
-# The broker login IntercomTestWeb takes as MQTT_USERNAME and MQTT_PASSWORD, under other names (as
-# in IntercomServer's own config.yaml) so that nothing else started here logs in to the prd broker.
+# IntercomServer and its IntercomTestWeb are run here only, not in IntercomServer's own environment.
+# A projected secret reaches every command here, IntercomServer's `kc project test` included, so
+# theirs are under names of their own. The broker login is the one the "Run IntercomTestWeb" task
+# hands the app as MQTT_USERNAME and MQTT_PASSWORD: under those names the suite's in-process server,
+# whose ServerHarness sets MQTT_HOST and MQTT_PORT but no credentials, would log in with the prd
+# ones. The OpenAI key is for a live server started here: as OPENAI_API_KEY it would switch ChatGPT
+# on in any server started in this environment.
 #
 # IoT Support's admin API, through the Keycloak client iotsupport-agent (the kubecoder:iotsupport
 # skill): Enable OTA on the bench intercom for the bench OTA check, with the operator's leave
@@ -39,6 +44,7 @@ tools:
 secrets:
   INTERCOM_TEST_MQTT_USERNAME: mosquitto-username
   INTERCOM_TEST_MQTT_PASSWORD: mosquitto-password
+  INTERCOM_TEST_OPENAI_API_KEY: openai-api-key
   IOTSUPPORT_CLIENT_ID: iotsupport-agent-client-id
   IOTSUPPORT_CLIENT_SECRET: iotsupport-agent-client-secret
 
@@ -88,8 +94,9 @@ ports:
     type: http
     sslOffload: true
   # Its simulated devices' audio, one port per device, on the load-balancer address for the same
-  # reason as the echo test's. The echo test holds 5101 and 5102, so these are 5103-5106, not the
-  # 5101-5104 IntercomServer's own environment uses: run the app with SIM_UDP_PORTS=5103-5106.
+  # reason as the echo test's. The echo test holds 5101 and 5102, so these are 5103-5106, the
+  # SIM_UDP_PORTS IntercomServer's "Run IntercomTestWeb" task sets; a fifth simulated device needs a
+  # fifth port here and there.
   - name: sim-audio-1
     port: 5103
     type: udp

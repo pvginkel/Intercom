@@ -1,3 +1,7 @@
+---
+issue: ICOM-7
+---
+
 # Audio quality plan
 
 Written 2026-11-28 from a fresh review of the firmware, esp-audio-support, esp-sr 2.4.6 and
@@ -19,10 +23,17 @@ ChatGPT mic gate, which today throws away quiet speech (3). Release only after a
 pushed. Firmware/Intercom #97 released `676abb5`, and every intercom with OTA on runs it: FD
 with `aggr`, the volume cap and the notch at 223 Hz, −10 dB, Q 6.
 
-**Handover, 2026-11-29 ~17:20 UTC.** For a new session, the state in one place:
-- **Nothing to push but docs.** esp-libs is even with `origin/main`. Intercom is ahead only by
-  docs commits, which wait for the next firmware change: a push releases even docs.
-- **The bench:** intercom_6 runs the clean v2 build of `82fc8fe` from W10's OTA check, in
+**Paused by the operator (2026-11-29 ~17:45 UTC)**, to come back to later. ICOM-7 tracks it.
+
+**Handover.** For a new session, the state in one place:
+- **Unpushed on local `main`, on purpose.** The plan's updates since `676abb5`, and `5548068`,
+  which raises the main task's stack from 6144 to 8192 bytes (W10, item 3). They go out with
+  the next firmware push: another session is changing the firmware, and a push releases even
+  docs. The stack change has passed its own bench OTA check. esp-libs is even with
+  `origin/main`.
+- **The local `sdkconfig`** has the 8192 too, edited by hand rather than regenerated, so as not
+  to disturb the other session's builds.
+- **The bench:** intercom_6 runs a clean v2 build of `806a5c1` plus the stack change, in
   `/work/scratch/candidate/v2`.
   - The notch is on at 223 Hz, −10 dB, Q 6, in NVS.
   - Also in NVS: `microphone_gain_bits` 3, volume 0.8 and `volume_scale_high` −14.6.
@@ -32,13 +43,14 @@ with `aggr`, the volume cap and the notch at 223 Hz, −10 dB, Q 6.
     found to upload, error ESP_ERR_INVALID_SIZE`, which is a blank partition, as expected.
     The fleet's old table gives the `No core dump partition found!` it always has.
 - **The coredump partition over the air is parked** (operator, 2026-11-29): see W9.
-- **Uncommitted:** nothing in either repo.
+- **Uncommitted:** nothing of this plan's, in either repo.
 - **Temporary:** `~/bin/na`, `nb` and `noff`, the notch shortcuts from the tuning call. They
   can go once the test mode tunes the notch per unit.
 - **The environment holds the `iotsupport-agent` secret** (`295d26d`), for Enable OTA on the
   bench.
-- **Next:** the test mode that tunes the notch per unit (next steps, item 3), in the operator's
-  separate session; then W5.2.
+- **Next, when the operator comes back to it:** the test mode that tunes the notch per unit
+  (next steps, item 3), which the operator's other session is building; then W5.2 or ICOM-6.
+  The other open items are in ICOM-7.
 
 Done and measured on the bench intercom (intercom_6, a spare production unit):
 
@@ -430,6 +442,11 @@ The release is everything on local `main` after `43deb39`. Before the push:
      during the download, twice. That is after the TLS handshake, since the check and the
      download are one HTTPS request. With OTA off it is 2052. The image check after the
      download was not measured: the unit restarts straight after it.
+   - **More margin, afterwards (operator, 2026-11-29): the main task's stack is 8192 bytes**
+     (`5548068`, not yet pushed). In a second bench OTA check it had 3396 bytes left during
+     the download, and 4020 with OTA off. Internal RAM stays at 104 K free, 94.5 K at its
+     least. That candidate also installed `676abb5` over the air and reached `Startup
+     complete`.
    - OTA off again, and the candidate flashed back. The notch's NVS settings survived, and the
      boot shows the `coredump` partition.
 4. **Done without new hardware work:**
@@ -635,4 +652,6 @@ project's environments share, and is pushed from here.
   the logs and IDF's source. The operator gave leave to switch Enable OTA on the bench intercom
   for the OTA check, which passed: the candidate installed `43deb39` over the air, with 1348
   bytes of `main`'s stack left. On the operator's go, esp-libs and Intercom were pushed, and by
-  17:17 UTC all eight intercoms with OTA on ran `676abb5` (W10 done).
+  17:17 UTC all eight intercoms with OTA on ran `676abb5` (W10 done). Then the main task's stack
+  went to 8192 bytes for more margin, which passed its own bench OTA check, unpushed. The
+  operator paused the plan, now tracked as ICOM-7.

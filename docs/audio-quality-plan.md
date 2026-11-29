@@ -15,17 +15,13 @@ ChatGPT mic gate, which today throws away quiet speech (3). Release only after a
 
 ## Where it stands (2026-11-29)
 
-**Nothing is pushed.** Everything below is committed on local `main` in the Intercom environment
-(pvginkel-intercom-2c5e85), every commit after `43deb39`. A push releases all of it over the air
-to every intercom (CLAUDE.md), so the push is W10, after its checks.
+**Released (W10, 2026-11-29 17:16 UTC).** esp-libs `2378e24` and Intercom `676abb5` are
+pushed. Firmware/Intercom #97 released `676abb5`, and every intercom with OTA on runs it: FD
+with `aggr`, the volume cap and the notch at 223 Hz, −10 dB, Q 6.
 
-**Handover, 2026-11-29 ~17:15 UTC.** For a new session, the state in one place:
-- **Two repos to push, in this order, each on the operator's go:**
-  1. esp-libs `main` at `2378e24` (the notch filter in esp-audio-support), one commit ahead of
-     `origin/main`. It goes first, because Firmware/Intercom's CI clones esp-libs `main` from
-     GitHub, and Intercom no longer builds without it. The library's notch is off by default and
-     esp-libs has no CI of its own, so no other firmware changes until it is next built.
-  2. Intercom `main`, up to the latest commit.
+**Handover, 2026-11-29 ~17:20 UTC.** For a new session, the state in one place:
+- **Nothing to push but docs.** esp-libs is even with `origin/main`. Intercom is ahead only by
+  docs commits, which wait for the next firmware change: a push releases even docs.
 - **The bench:** intercom_6 runs the clean v2 build of `82fc8fe` from W10's OTA check, in
   `/work/scratch/candidate/v2`.
   - The notch is on at 223 Hz, −10 dB, Q 6, in NVS.
@@ -39,8 +35,10 @@ to every intercom (CLAUDE.md), so the push is W10, after its checks.
 - **Uncommitted:** nothing in either repo.
 - **Temporary:** `~/bin/na`, `nb` and `noff`, the notch shortcuts from the tuning call. They
   can go once the test mode tunes the notch per unit.
-- **Next:** the push (W10, item 5), on the operator's go. W10's bench OTA check passed.
-  The environment holds the `iotsupport-agent` secret (`295d26d`) for Enable OTA on the bench.
+- **The environment holds the `iotsupport-agent` secret** (`295d26d`), for Enable OTA on the
+  bench.
+- **Next:** the test mode that tunes the notch per unit (next steps, item 3), in the operator's
+  separate session; then W5.2.
 
 Done and measured on the bench intercom (intercom_6, a spare production unit):
 
@@ -90,8 +88,7 @@ What the measurements left:
 Next, in this order:
 
 1. **Done:** the notch in the firmware (W11.3).
-2. W10: the bench OTA check; then, on the operator's go, the push of esp-libs and then of
-   Intercom.
+2. **Done:** W10, the release (2026-11-29).
 3. IntercomServer in this environment, with MQTT access: started by the operator in a
    separate session (2026-11-29). Two parts:
    - its test bed learns the notch fields;
@@ -410,7 +407,7 @@ rest of it. It plays audio, so it waits for an audio session. After it,
   is a separate component. If done, it changes the Jenkinsfile pin and the environment's
   `esp-idf` catalog tool together.
 
-### W10 Release — needs operator
+### W10 Release — done (2026-11-29)
 
 The release is everything on local `main` after `43deb39`. Before the push:
 
@@ -444,11 +441,13 @@ The release is everything on local `main` after `43deb39`. Before the push:
    - The v1 build stays untested on hardware: it differs from v2 in Wi-Fi TX power only. The
      v1 intercoms (intercom_1 and intercom_2) are spares and none is online (operator,
      2026-11-29), so the release reaches no v1 unit.
-5. The push, on the operator's go: esp-libs `main` first, then Intercom. Follow the build with
-   `track_build.py Firmware/Intercom --hash <sha>`. The eight intercoms with OTA on (3, 4, 5,
-   7, 9, 10, 11 and 12, all on `43deb39`) install at once, since an upload restarts them. Then,
-   in Elasticsearch, each shows the new version and `Startup complete`. intercom_1 has OTA off
-   and keeps `43deb39`.
+5. **Done (2026-11-29): the push**, on the operator's go. esp-libs went first
+   (`d1a9c19..2378e24`), then Intercom (`43deb39..676abb5`). Firmware/Intercom #97 built and
+   uploaded both versions in 3m22s, by 17:16 UTC. The eight intercoms with OTA on (3, 4, 5, 7,
+   9, 10, 11 and 12) installed it at once. In Elasticsearch, each logged `New firmware
+   version: 676abb5, current 676abb5` and `Startup complete` by 17:17, with the pipeline
+   `AEC(FD_HIGH_PERF, NLP_AGGRESSIVE)`, the notch at 223 Hz, −10 dB, Q 6, and no error lines.
+   The only warnings were esp-sr's two about NS and WakeNet, which the bench logs too.
 
 ### W11 Playback nonlinearity (symptom 2's remainder) — done: a loose PCB glued, the volume capped
 
@@ -606,9 +605,8 @@ To do:
 
 - An OK for each audio session on the bench (W8's DMA, W5.2): the speaker plays.
 - W7: the rulings the voice-assistant project puts to them.
-- W10: the go for each push, esp-libs and then Intercom.
 
-Settled 2026-11-29: the notch ships in this release, on by default, and a test mode tunes it
+Settled 2026-11-29: the notch shipped in `676abb5`, on by default, and a test mode tunes it
 per unit (next steps, item 3). Its esp-libs commit was made from here, in the clone this
 project's environments share, and is pushed from here.
 
@@ -633,4 +631,5 @@ project's environments share, and is pushed from here.
   air was planned and parked. W10's gates pass at HEAD, and two of its checks were settled from
   the logs and IDF's source. The operator gave leave to switch Enable OTA on the bench intercom
   for the OTA check, which passed: the candidate installed `43deb39` over the air, with 1348
-  bytes of `main`'s stack left.
+  bytes of `main`'s stack left. On the operator's go, esp-libs and Intercom were pushed, and by
+  17:17 UTC all eight intercoms with OTA on ran `676abb5` (W10 done).

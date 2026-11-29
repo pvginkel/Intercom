@@ -379,12 +379,12 @@ rest of it. It plays audio, so it waits for an audio session. After it,
   (2026-11-29) logged `No core dump partition found!` and `Core dump write failed`.
   **Done (`aad9f1f`, operator's ruling 2026-11-29): `partitions.csv` has a 64 KB `coredump`
   partition** in the free space after `ota_1` (0x3F0000–0x400000 of the 4 MB flash); nothing
-  else moves, so NVS survives. It goes out with W10, but **no intercom is USB-flashed for it**:
-  each gets it at its next USB flash for another reason. Why not over the air:
-  - an OTA install writes an app slot only, never the partition table;
-  - the app could rewrite its own table (ESP-IDF 5.3+ can), but a power cut during that write
-    leaves the unit unbootable until a USB flash, the very thing to avoid.
-  The release ZIP carries `partition-table.bin` (IoT Support's `upload.sh` packs every file
+  else moves, so NVS survives. It goes out with W10. An OTA install writes an app slot only,
+  never the partition table, so **getting it onto the intercoms over the air is planned in
+  [coredump-partition-ota-plan](coredump-partition-ota-plan.md)** (operator, 2026-11-29: the
+  worst case, a USB flash of every intercom, is what the partition needs anyway). One release
+  has esp-mdm add it to each intercom's table at boot, and a second removes that code. The
+  release ZIP carries `partition-table.bin` (IoT Support's `upload.sh` packs every file
   `flasher_args.json` lists), so a USB flash from IoT Support writes the new table. On the old
   table the firmware logs `No core dump partition found!` as before. On the new one, esp-mdm's
   `CoreDumpUploader` finds a blank partition and logs `No core dump found to upload`. Not yet

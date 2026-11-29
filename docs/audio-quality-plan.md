@@ -441,9 +441,9 @@ The release is everything on local `main` after `43deb39`. Before the push:
      returns at once when `usb_serial_jtag_is_connected()` is false, which it is a few ticks
      after the host's last SOF. With a host that does not read, the driver waits at most 50 ms
      once, then drops output without waiting until the port drains. Never tested on a charger.
-   - The v1 build stays untested on hardware: it differs from v2 in Wi-Fi TX power only. No v1
-     unit installs it now: intercom_1 has OTA off, and intercom_2 has OTA on but is in no log
-     Elasticsearch keeps.
+   - The v1 build stays untested on hardware: it differs from v2 in Wi-Fi TX power only. The
+     v1 intercoms (intercom_1 and intercom_2) are spares and none is online (operator,
+     2026-11-29), so the release reaches no v1 unit.
 5. The push, on the operator's go: esp-libs `main` first, then Intercom. Follow the build with
    `track_build.py Firmware/Intercom --hash <sha>`. The eight intercoms with OTA on (3, 4, 5,
    7, 9, 10, 11 and 12, all on `43deb39`) install at once, since an upload restarts them. Then,

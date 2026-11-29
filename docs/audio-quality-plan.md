@@ -315,6 +315,9 @@ so it is the first call after a release. Two parts:
 2. **Todo.** For the first call after a boot: while the canceller is fresh, duck the AFE output during
    far-end activity (half duplex) for its first few seconds of far-end audio. Needs a bench A/B
    with the harness's `--fresh`, and the operator's ear for the near-end cost.
+3. **Parked as ICOM-6** (operator, 2026-11-29: not important enough now). The alternative to
+   ducking: train the canceller silently at boot by feeding the AFE noise run through a stored
+   speaker-to-mic impulse response. esp-sr's AEC has no way to save or load its state.
 
 ### W6 Mic RX overflow (C6) — todo, only if W1c counts any
 

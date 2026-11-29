@@ -19,15 +19,15 @@ ChatGPT mic gate, which today throws away quiet speech (3). Release only after a
 (pvginkel-intercom-2c5e85), every commit after `43deb39`. A push releases all of it over the air
 to every intercom (CLAUDE.md), so the push is W10, after its checks.
 
-**Handover, 2026-11-29 ~17:30 UTC.** For a new session, the state in one place:
+**Handover, 2026-11-29 ~17:15 UTC.** For a new session, the state in one place:
 - **Two repos to push, in this order, each on the operator's go:**
   1. esp-libs `main` at `2378e24` (the notch filter in esp-audio-support), one commit ahead of
      `origin/main`. It goes first, because Firmware/Intercom's CI clones esp-libs `main` from
      GitHub, and Intercom no longer builds without it. The library's notch is off by default and
      esp-libs has no CI of its own, so no other firmware changes until it is next built.
   2. Intercom `main`, up to the latest commit.
-- **The bench:** intercom_6 runs a v2 build of `977d7bb`'s code. It reports version `ac4ab6e`,
-  because an incremental build does not reconfigure.
+- **The bench:** intercom_6 runs the clean v2 build of `82fc8fe` from W10's OTA check, in
+  `/work/scratch/candidate/v2`.
   - The notch is on at 223 Hz, −10 dB, Q 6, in NVS.
   - Also in NVS: `microphone_gain_bits` 3, volume 0.8 and `volume_scale_high` −14.6.
   - OTA is off for it in IoT Support.
@@ -39,8 +39,8 @@ to every intercom (CLAUDE.md), so the push is W10, after its checks.
 - **Uncommitted:** nothing in either repo.
 - **Temporary:** `~/bin/na`, `nb` and `noff`, the notch shortcuts from the tuning call. They
   can go once the test mode tunes the notch per unit.
-- **Next:** W10's bench OTA check (W10, item 3). It needs the `iotsupport-agent` secret,
-  which `295d26d` adds to the environment from its next restart.
+- **Next:** the push (W10, item 5), on the operator's go. W10's bench OTA check passed.
+  The environment holds the `iotsupport-agent` secret (`295d26d`) for Enable OTA on the bench.
 
 Done and measured on the bench intercom (intercom_6, a spare production unit):
 
@@ -418,14 +418,20 @@ The release is everything on local `main` after `43deb39`. Before the push:
    the near end in double talk.
 2. **Done (2026-11-29): the build and the gates at HEAD.** v1 and v2 build, esp-audio-support's
    59 host tests pass, and lint is clean (arch-validate, clang-format).
-3. The bench OTA check (CLAUDE.md). The operator gave leave to switch Enable OTA for intercom_6
-   with the `kubecoder:iotsupport` skill (2026-11-29); each switch restarts the unit.
-   - OTA on: the candidate's update check finds `43deb39`, installs it over the air, and
-     `43deb39` reaches `Startup complete`. That proves the candidate can fetch a fix.
-   - During the download, `tasks` on the console gives `main`'s stack high-water with OTA on
-     (1972 of 6144 left with OTA off). The TLS handshake is done once `Downloading new
-     firmware` is logged: the check and the download are one HTTPS request.
-   - OTA off again, and the candidate flashed back.
+3. **Done (2026-11-29, 17:08–17:12 UTC): the bench OTA check (CLAUDE.md).**
+   - The candidate was a clean v2 build of `82fc8fe`, in `/work/scratch/candidate/v2`, made as CI
+     makes it, from `sdkconfig.defaults` with no local `sdkconfig`. Its `sdkconfig` matched the
+     local one line for line.
+   - OTA on for intercom_6, through the `kubecoder:iotsupport` skill with the operator's leave.
+     The candidate's check logged `New firmware version: 43deb39, current 82fc8fe` and
+     downloaded and installed it in 29 s. `43deb39` logged `Firmware already up to date.` and
+     reached `Startup complete`. So the candidate can fetch a fix.
+   - **`main`'s stack with OTA on: 1348 of 6144 bytes left at its deepest**, read with `tasks`
+     during the download, twice. That is after the TLS handshake, since the check and the
+     download are one HTTPS request. With OTA off it is 2052. The image check after the
+     download was not measured: the unit restarts straight after it.
+   - OTA off again, and the candidate flashed back. The notch's NVS settings survived, and the
+     boot shows the `coredump` partition.
 4. **Done without new hardware work:**
    - FD's 32 ms reads from boot on a real stream. Every `audio_stats` line from the bench's A/B
      and the four calls (109) has 0 `output_underruns` and 0 `mic_rx_overflows`. The stream's
@@ -435,7 +441,9 @@ The release is everything on local `main` after `43deb39`. Before the push:
      returns at once when `usb_serial_jtag_is_connected()` is false, which it is a few ticks
      after the host's last SOF. With a host that does not read, the driver waits at most 50 ms
      once, then drops output without waiting until the port drains. Never tested on a charger.
-   - The v1 build stays untested on hardware: it differs from v2 in Wi-Fi TX power only.
+   - The v1 build stays untested on hardware: it differs from v2 in Wi-Fi TX power only. No v1
+     unit installs it now: intercom_1 has OTA off, and intercom_2 has OTA on but is in no log
+     Elasticsearch keeps.
 5. The push, on the operator's go: esp-libs `main` first, then Intercom. Follow the build with
    `track_build.py Firmware/Intercom --hash <sha>`. The eight intercoms with OTA on (3, 4, 5,
    7, 9, 10, 11 and 12, all on `43deb39`) install at once, since an upload restarts them. Then,
@@ -624,4 +632,5 @@ project's environments share, and is pushed from here.
 - 2026-11-29 evening: the notch went into the firmware (W11.3). The coredump partition over the
   air was planned and parked. W10's gates pass at HEAD, and two of its checks were settled from
   the logs and IDF's source. The operator gave leave to switch Enable OTA on the bench intercom
-  for the OTA check.
+  for the OTA check, which passed: the candidate installed `43deb39` over the air, with 1348
+  bytes of `main`'s stack left.

@@ -53,7 +53,8 @@ with `aggr`, the volume cap and the notch at 223 Hz, −10 dB, Q 6.
 - **The environment holds the `iotsupport-agent` secret** (`295d26d`), for Enable OTA on the
   bench.
 - **Next, when the operator comes back to it:** Calibrate each intercom and OK its notch in the
-  test web (next steps, item 3), once IntercomServer's commits are pushed; then W5.2 or ICOM-6.
+  test web (next steps, item 3), which runs here from the local tree, so it does not wait on a
+  push; then W5.2 or ICOM-6.
   The other open items are in ICOM-7.
 
 Done and measured on the bench intercom (intercom_6, a spare production unit):

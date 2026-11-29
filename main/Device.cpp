@@ -310,10 +310,12 @@ void Device::load_state() {
     ESP_ERROR_CHECK(nvs_open("storage", NVS_READWRITE, &handle));
 
     _state.enabled = nvs_enabled.get(handle, true);
-    _state.volume = nvs_volume.get(handle, 0.6);
+    _state.volume = nvs_volume.get(handle, 0.8);
 
+    // The top of the volume range is what 0.7 played on the old -30..-8 dB range: louder, the case's
+    // nonlinearity leaves an echo the canceller cannot remove (docs/audio-quality-plan.md, W11).
     _state.audio_config.volume_scale_low = nvs_volume_scale_low.get(handle, -30);
-    _state.audio_config.volume_scale_high = nvs_volume_scale_high.get(handle, -8);
+    _state.audio_config.volume_scale_high = nvs_volume_scale_high.get(handle, -14.6);
     _state.audio_config.enable_audio_processing = nvs_enable_audio_processing.get(handle, true);
     _state.audio_config.audio_buffer_ms = nvs_audio_buffer_ms.get(handle, 200);
     _state.audio_config.microphone_gain_bits = nvs_microphone_gain_bits.get(handle, 3);

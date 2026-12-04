@@ -47,7 +47,7 @@ void Device::begin(uint16_t udp_port) {
 
     _recording_device.on_data_available([this](auto data) { send_audio(data); });
 
-    _recording_device.begin(_state.audio_config);
+    _recording_device.begin(_state.audio_config, _controls.get_button_edges());
 
     _recording_device.on_recording_changed([this](bool recording) {
         if (_state.recording != recording) {

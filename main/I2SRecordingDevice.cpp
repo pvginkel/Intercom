@@ -4,6 +4,7 @@
 
 #include <algorithm>
 
+#include "ClickBlanker.h"
 #include "defer.h"
 
 LOG_TAG(I2SRecordingDevice);
@@ -41,7 +42,8 @@ struct I2SRecordingDevice::AfeRequest {
     esp_err_t result{ESP_ERR_TIMEOUT};
 };
 
-void I2SRecordingDevice::begin(const AudioConfiguration& audio_config) {
+void I2SRecordingDevice::begin(const AudioConfiguration& audio_config, const ButtonEdges& button_edges) {
+    _button_edges = &button_edges;
     _enable_audio_processing = audio_config.enable_audio_processing;
     apply_audio_configuration(audio_config);
 
@@ -506,6 +508,8 @@ void I2SRecordingDevice::read_task() {
     uint32_t afe_generation = 0;
     int64_t recording_time = 0;
     auto feed_buffer_synced = false;
+    // On the heap: its history would take a good part of the stack the AFE's feed needs.
+    const auto blanker = make_unique<ClickBlanker>(*_button_edges, _mic_start_time);
 
     while (true) {
         size_t read;
@@ -532,6 +536,8 @@ void I2SRecordingDevice::read_task() {
                 // The chunk so far is not fed.
                 _dump.skip_input(work_buffer_offset / 2);
 
+                blanker->stop();
+
                 ESP_LOGI(TAG, "Recording stopped");
             }
 
@@ -555,7 +561,12 @@ void I2SRecordingDevice::read_task() {
                      "Recording starts at mic frame %" PRIu64 "; the block ended %" PRId64
                      " us before its read returned",
                      block_start_frame, lateness_us);
+
+            blanker->start((int64_t)block_start_frame);
         }
+
+        // Before the block goes in, so that the windows of the edges that came in during it cover it.
+        blanker->begin_block((int64_t)block_start_frame, _click_blanking);
 
         size_t reference_read = 0;
 
@@ -594,6 +605,7 @@ void I2SRecordingDevice::read_task() {
         if (xSemaphoreTake(_afe_lock, 0) != pdTRUE) {
             _dump.skip_input(work_buffer_offset / 2 + samples);
             work_buffer_offset = 0;
+            blanker->end_block((int64_t)mic_frames, false);
             continue;
         }
 
@@ -636,10 +648,13 @@ void I2SRecordingDevice::read_task() {
             const auto raw_sample = (source[i] << 1) >> (16 - microphone_gain_bits);
             const auto scaled_sample =
                 auto_volume_enabled ? scale_sample(raw_sample, smoothing_factor, smoothed_peak) : raw_sample;
-            const auto sample = (int16_t)clamp<int32_t>(scaled_sample, INT16_MIN, INT16_MAX);
-            if (sample != scaled_sample) {
+            const auto clamped_sample = (int16_t)clamp<int32_t>(scaled_sample, INT16_MIN, INT16_MAX);
+            if (clamped_sample != scaled_sample) {
                 clamped++;
             }
+            // After the gain and the clamp, so that it measures what the AFE would have taken, and
+            // before the AFE, so that the AGC never hears the button's click.
+            const auto sample = blanker->process((int64_t)(block_start_frame + i), clamped_sample);
 
             const auto reference_sample = i < reference_samples ? _reference_buffer[i] : 0;
 
@@ -666,6 +681,8 @@ void I2SRecordingDevice::read_task() {
         }
 
         xSemaphoreGive(_afe_lock);
+
+        blanker->end_block((int64_t)mic_frames, true);
 
         if (clamped) {
             _mic_clamped += clamped;

@@ -189,6 +189,17 @@ esp_err_t DebugConsole::setup() {
             .func_w_context = call_command<&DebugConsole::afe_command>,
             .context = this,
         },
+        {
+            .command = "click",
+            .help = "Without arguments, whether the click blanker is on. With one, turns it on or off until the next "
+                    "boot, with no NVS write; on at boot. It zeroes the microphone from 5 ms before to 35 ms after "
+                    "the release of a long press during a recording, the start of a ChatGPT call, before the AFE, "
+                    "so the button's click does not reach it. The log has a line for each of the button's edges "
+                    "during a recording, with the microphone's peak around it",
+            .hint = "[on|off]",
+            .func_w_context = call_command<&DebugConsole::click_command>,
+            .context = this,
+        },
     };
 
     for (const auto& command : commands) {
@@ -799,6 +810,22 @@ int DebugConsole::afe_command(int argc, char** argv) {
 
     printf("Recreated the AFE in %d ms; the log has its pipeline\n", (int)((esp_timer_get_time() - start) / 1000));
     print(settings, microphone_gain_bits);
+
+    return 0;
+}
+
+int DebugConsole::click_command(int argc, char** argv) {
+    bool on = false;
+    if (argc > 2 || (argc == 2 && !parse_bool(argv[1], on))) {
+        printf("Usage: click [on|off]\n");
+        return 1;
+    }
+
+    if (argc == 2) {
+        _handlers.set_click_blanking(on);
+    }
+
+    printf("%s\n", _handlers.is_click_blanking() ? "on" : "off");
 
     return 0;
 }

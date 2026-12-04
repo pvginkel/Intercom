@@ -3,6 +3,7 @@
 #include <atomic>
 
 #include "Bounce2.h"
+#include "ButtonEdges.h"
 #include "LedAction.h"
 #include "LedChannelManager.h"
 #include "Queue.h"
@@ -10,6 +11,8 @@
 class Controls {
     Queue* _queue;
     Bounce _button;
+    // The same button's edges, timed in an interrupt, for the recording device's click blanker.
+    ButtonEdges _button_edges;
     time_t _button_down{};
     Callback<void> _press;
     Callback<void> _long_press;
@@ -27,6 +30,8 @@ public:
     void update();
 
     void set_enabled(bool enabled) { _enabled = enabled; }
+    // From begin() on, whether the controls are enabled or not.
+    const ButtonEdges& get_button_edges() const { return _button_edges; }
 
     void set_red_led(LedAction* action);
     void set_red_runner(LedRunner* runner);

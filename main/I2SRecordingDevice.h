@@ -6,6 +6,7 @@
 #include "AfeSettings.h"
 #include "AudioConfiguration.h"
 #include "AudioPlayer.h"
+#include "ButtonEdges.h"
 #include "Callback.h"
 #include "Mutex.h"
 #include "RingBuffer.h"
@@ -80,11 +81,15 @@ class I2SRecordingDevice {
     AfeDump _dump;
     atomic<uint32_t> _mic_clamped{};
     atomic<uint32_t> _mic_rx_overflows{};
+    // The push button's edges, for the click blanker (ClickBlanker), which the console turns off and on.
+    const ButtonEdges *_button_edges{};
+    atomic<bool> _click_blanking{true};
 
 public:
     I2SRecordingDevice() = default;
 
-    void begin(const AudioConfiguration &audio_config);
+    // `button_edges` times the push button for the click blanker.
+    void begin(const AudioConfiguration &audio_config, const ButtonEdges &button_edges);
     // Takes the settings of `audio_config` that apply at once, also while recording: the pre-AFE gain
     // (microphone_gain_bits) and the auto-volume (recording_auto_volume_enabled and
     // recording_smoothing_factor). The others take a restart.
@@ -114,6 +119,10 @@ public:
     uint8_t get_microphone_gain_bits() const { return _microphone_gain_bits; }
     void set_microphone_gain_bits(uint8_t bits) { _microphone_gain_bits = bits; }
     bool is_begun() const { return _begun; }
+    // Whether the release of a long press is blanked (ClickBlanker), for the bench (the console's click
+    // command): at runtime only, not saved, on at boot. From any task; it applies from the next edge.
+    void set_click_blanking(bool on) { _click_blanking = on; }
+    bool is_click_blanking() const { return _click_blanking; }
 
 private:
     void read_task();

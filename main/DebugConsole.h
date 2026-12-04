@@ -52,6 +52,11 @@ public:
         std::function<esp_err_t(AfeSettings& settings, uint8_t& microphone_gain_bits)> get_afe_settings;
         std::function<esp_err_t(const AfeSettings& settings)> set_afe_settings;
         std::function<void(uint8_t bits)> set_microphone_gain_bits;
+
+        // On the console's task: whether the recording device blanks the release of a long press
+        // (ClickBlanker), at runtime only, not saved. It needs no started device.
+        std::function<void(bool on)> set_click_blanking;
+        std::function<bool()> is_click_blanking;
     };
 
 private:
@@ -89,4 +94,5 @@ private:
     int notch_command(int argc, char** argv);
     int dump_command(int argc, char** argv);
     int afe_command(int argc, char** argv);
+    int click_command(int argc, char** argv);
 };

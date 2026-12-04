@@ -27,6 +27,14 @@ void Controls::begin() {
     _button.setInverted();
     _button.interval(50);
     _button.attach(BOARD_PB_PIN);
+
+    // Beside Bounce2, which goes on polling the pin's level. Without it the intercom works as before,
+    // only with the button's click in the recording.
+    const auto err = _button_edges.begin((gpio_num_t)BOARD_PB_PIN);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Cannot time the button's edges: %s; the release of a long press is not blanked",
+                 esp_err_to_name(err));
+    }
 }
 
 void Controls::update() {

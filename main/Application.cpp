@@ -102,6 +102,13 @@ void Application::do_begin() {
 
                 _device.get_recording_device().set_microphone_gain_bits(bits);
             },
+        .set_click_blanking =
+            [this](bool on) {
+                ESP_LOGI(TAG, "Turning the click blanker %s from the console, until the next boot", on ? "on" : "off");
+
+                _device.get_recording_device().set_click_blanking(on);
+            },
+        .is_click_blanking = [this]() { return _device.get_recording_device().is_click_blanking(); },
     });
 
     _controls.begin();

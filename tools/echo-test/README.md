@@ -99,6 +99,71 @@ players swap the two, Audacity does not. The double-talk loss it reports is not 
 the case's nonlinear echo dominates the mic: listen to the right channel instead. The mic
 stream's packets are 32 ms in FD mode, the gate's estimate runs on 20 ms frames.
 
+## The start of the mic stream: `onset`
+
+Every call's mic stream opens with artefacts: a thump (a step to about -2.6 dBFS, mostly below
+100 Hz), a short pop with a 1–2 kHz ring, a second step on the first recording after a boot, and a
+chunk of the previous recording's tail. `onset` records many recording starts and measures each in
+three places, the mic stream as sent, the AFE's input mic and its output (the dump), so an artefact
+shows whether the mic's own samples carry it or the AFE makes it, and a fix is measured before and
+after. It plays nothing.
+
+```sh
+$PY tools/echo-test/onset.py selftest                     # synthetic run with known answers
+$PY tools/echo-test/onset.py run --label before --reset   # 10 recordings of 3 s, 5 s apart
+$PY tools/echo-test/onset.py run --label gain2 --pre 'afe mic_gain_bits 2' --each 'afe reset'
+$PY tools/echo-test/onset.py analyze /work/scratch/onset-runs/<dir>
+$PY tools/echo-test/onset.py compare <dir> <dir>...
+```
+
+`run` keeps UDP 5101 and 5102 bound for the whole run, and through the console sends: `state`;
+`endpoint add <host>:5101` and `dump <host>:5102`; each `--pre`; then per cycle each `--each`,
+`recording on`, `--on` seconds (3), `recording off`, `--off` seconds (2; 0.3 at least, as a faster
+toggle races the firmware's read task); then each `--post` and `state`. `--reset` resets the board
+first, waits for `Startup complete` and then `--settle` seconds (5). A `restart` command, or an
+`audio` change that restarts the device, is waited out the same way, and the endpoint and the dump
+are set again. The teardown (`recording off`, `dump off`, `endpoint remove`) also runs on an error,
+Ctrl-C or SIGTERM, and what was recorded is saved.
+
+A recording's window runs from its `recording on` to the next one's, by arrival time. In it the
+stream is placed by its counter from 0, each packet at its own length; the dump by frame index.
+A run lands in `/work/scratch/onset-runs/<UTC time>-<label>/`: per recording `rec-k-stream.wav`,
+`rec-k-dump-in.wav` (mic, reference) and `rec-k-dump-out.wav`, which starts with the chunk the AFE
+held back from the previous recording and the firmware drops; `serial.log`, the device's lines over
+the run in the bench log's format; `meta.json`, with each recording's on and off times and log
+cursors, its first dump frames and its packet counts and losses, the arguments, the states and the
+console transcript.
+
+The table has a row per recording. A cell `a/b/c` is the stream, the AFE's input mic and its
+output; times count from each one's first sample, dump-out's from the recording's first input frame
+as dump-in's do.
+
+- **rst**: the first recording after a boot: a boot in the log since the previous `recording on`,
+  or, for the first, `--reset` or no `Starting recorder` in the bench log since the last boot. `?`
+  when the log cannot tell.
+- **drop**: what the firmware's `Dropped the previous recording's last N ms` line says.
+- **onset ms**: where |x| first reaches half the first 200 ms's peak; none when that is under
+  -20 dBFS. **step dBFS**: the mean of the first 100 ms. **peak dBFS@s**: the first 1.5 s's
+  loudest sample.
+- **decay s**: from when the 10 ms RMS stays below -36 dBFS; `>1.5` if not in the first 1.5 s.
+  **LF%**: the energy below 100 Hz, of the first 0.5 s.
+- **pops n@s**: 3 ms windows of the first 1.5 s above -12 dBFS and 20 dB over the median window of
+  the ±100 ms around; windows within 20 ms are one pop. The count and the first's time;
+  `analysis.json` has each one's peak and the 1–2 kHz share of the 20 ms after it, its ring.
+- **step2 s:size**: the first jump of the 20 ms moving mean by 6000 or more after 0.2 s.
+- **steady**: the median 32 ms RMS from 1.5 s on, dBFS.
+- **D xc/on ms**: the AFE's delay, from a cross-correlation of the dump's mic and output, and from
+  the gap between their onsets.
+- **st@out**: where the stream's first sample sits in dump-out, matched by content, from the
+  recording's first input frame: 0 when the firmware drops exactly what the AFE held back.
+- **stale ms(dBFS)**: D less st@out, the start of the stream that came from input before the
+  recording, and its level: the previous recording's tail, or a fresh AFE's silence after a boot.
+- **miss**: stream packets missing.
+
+`compare` prints per run the median and range of each number, first recordings after a boot apart
+from later ones; `[n/m]` where only n of the m recordings have one. `analysis.json` also has each
+signal's 5 ms envelope over the first 1.5 s.
+
 ## Network
 
 - **Out**: the far-end stream to the intercom's UDP 11106, as IntercomServer sends it: 20 ms

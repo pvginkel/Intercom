@@ -25,8 +25,11 @@ with `aggr`, the volume cap and the notch at 223 Hz, −10 dB, Q 6. Since then o
 task's stack at 8192 (`5548068`), docs and environment files went out, through `f5c2f21`
 (Firmware/Intercom #100, 2026-12-04).
 
-**Released (W12, 2026-12-04).** The start of a call: `f560133` to `917632c` and this plan's
-update, pushed after the bench OTA check on `917632c`.
+**Released (W12, 2026-12-04 20:37 UTC).** The start of a call: `f560133` to `917632c` and
+this plan's update, pushed after the bench OTA check on `917632c`. Firmware/Intercom #101
+released `a7c8464`. Within a minute 8 of the 9 v2 intercoms with OTA on had installed it and
+reached `Startup complete` (intercom_3, 4, 5, 7, 9, 10, 11, 12). intercom_8 has never logged to
+Elasticsearch, and intercom_2 is a v1 spare, offline. The bench took it over the air too.
 
 **Paused by the operator (2026-11-29 ~17:45 UTC), taken up again on 2026-12-04 for the start
 of a call (W12).** ICOM-7 tracks it.
@@ -36,9 +39,11 @@ of a call (W12).** ICOM-7 tracks it.
   call: `de688b5`), the stale 38 ms opening (the AFE's delay: `dbfe9e6`), the button's click
   (`ad9f542`, `00dcba3`, `cc6b389`, `dc75e9b`) and the previous call's end carried into the
   next (`917632c`).
-- **Pushed:** everything of W12. esp-libs is even with `origin/main`.
-- **The bench:** intercom_6 (v2) takes the W12 release over the air, then OTA goes off for it
-  in IoT Support again. In NVS: `microphone_gain_bits` 3, volume 0.8, `volume_scale_high` −14.6, and the
+- **Pushed:** everything of W12 through `a7c8464`. This line's update is on the topic branch
+  `pilot/intercom-voice-assistant/t16`, to go out with the next firmware push. esp-libs is even
+  with `origin/main`.
+- **The bench:** intercom_6 (v2) runs the release `a7c8464`, taken over the air; OTA is off for
+  it in IoT Support again. In NVS: `microphone_gain_bits` 3, volume 0.8, `volume_scale_high` −14.6, and the
   notch off since Calibrate (next steps, item 3). It has the new partition table (W9).
 - **Left open from the start of a call (W12):** the hang-up press clips the mic too (ICOM-9);
   intercom_9's idle tone; a 50 Hz hum during playback. The fresh canceller after a boot is
@@ -822,7 +827,7 @@ what the clipping click destroys.
 - intercom_9's idle tone;
 - the 50 Hz hum during playback.
 
-Released with the push of this plan's W12 update, 2026-12-04.
+Released 2026-12-04 by Firmware/Intercom #101, `a7c8464`.
 
 ## Needs the operator
 

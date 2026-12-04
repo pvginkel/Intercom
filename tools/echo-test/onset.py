@@ -1107,7 +1107,9 @@ class Follower:
     It keeps going through a bench or console that fails, trying again, until it has its calls or its
     time is up."""
 
-    def __init__(self, console, receivers, out_dir, meta, session, calls, max_s, first_click, settle, clock=Clock, echo=True):
+    def __init__(
+        self, console, receivers, out_dir, meta, session, calls, max_s, first_click, settle, clock=Clock, echo=True, hold_click=False
+    ):
         self.console = console
         self.receivers = receivers  # {"stream": Receiver, "dump": Receiver}
         self.dir = Path(out_dir)
@@ -1120,6 +1122,8 @@ class Follower:
         self.settle = settle
         self.echo = echo
         self.click_wanted = first_click
+        # The blanker stays as the first call had it, for a session that measures one setting.
+        self.hold_click = hold_click
         self.click_applied = None  # since the last boot, by this session
         self.targets_set = False
         self.device = "up"  # "booting" from a boot's banner, "settling" from its Startup complete
@@ -1368,7 +1372,7 @@ class Follower:
             parts[name] = [d for d in buffer if c["window_start"] <= d[0] < end]
             self.buffers[name] = [d for d in buffer if d[0] >= end]
         record = self.save_call(c, parts)
-        if record is not None and len(self.meta["calls"]) < self.calls_wanted:
+        if record is not None and len(self.meta["calls"]) < self.calls_wanted and not self.hold_click:
             had = record["click"] or self.click_wanted
             self.click_wanted = "on" if had == "off" else "off"
 
@@ -1497,7 +1501,16 @@ def session(args):
         receiver.start()
     target = Session(console, time.monotonic(), mic_target, dump_target, args.settle)
     follower = Follower(
-        console, receivers, out_dir, meta, target, args.calls, args.max_hours * 3600, args.first_click, args.settle
+        console,
+        receivers,
+        out_dir,
+        meta,
+        target,
+        args.calls,
+        args.max_hours * 3600,
+        args.first_click,
+        args.settle,
+        hold_click=args.hold_click,
     )
     print(f"Session directory {out_dir}", flush=True)
     signal.signal(signal.SIGTERM, _interrupt)
@@ -2373,6 +2386,7 @@ def main():
     p.add_argument("--calls", type=int, default=6, help=f"stop after this many calls of {CALL_MIN_S} s or more (6)")
     p.add_argument("--max-hours", type=float, default=8.0, help="stop after this long, a call in progress given 10 minutes (8)")
     p.add_argument("--first-click", choices=("on", "off"), default="off", help="the click blanker for the first call (off)")
+    p.add_argument("--hold-click", action="store_true", help="keep the first call's blanker for every call, not alternating")
     p.add_argument("--settle", type=float, default=5.0, help="seconds after a boot's Startup complete before setting it up (5)")
     p.add_argument("--public-host", help="the address the intercom sends to (<env-id>.home, resolved)")
     p.add_argument("--out", default=str(RUNS_ROOT), help=f"where session directories go ({RUNS_ROOT})")

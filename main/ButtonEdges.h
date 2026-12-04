@@ -11,7 +11,7 @@ struct ButtonBurst {
     uint32_t sequence;
     // The esp_timer time of its first edge, in microseconds.
     int64_t time_us;
-    // From the level the interrupt read at its first edge: pressed is low.
+    // Whether it pressed the button: the level the burst before left the pin at was released (high).
     bool pressed;
     // For a release, how long the button was down since the press before it; 0 when the interrupt saw
     // no press since the release before.
@@ -59,6 +59,9 @@ private:
     // it is released.
     int64_t _last_edge_time{};
     int64_t _press_time{};
+    // The level the interrupt read at the last edge, pressed being low: after a burst, where the pin
+    // settled. begin() reads it first.
+    bool _down{};
 
 public:
     // From the task that configured the pin as an input: interrupts on each edge of the pin from here

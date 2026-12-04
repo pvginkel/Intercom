@@ -9,6 +9,8 @@ LOG_TAG(ButtonEdges);
 
 esp_err_t ButtonEdges::begin(gpio_num_t pin) {
     _pin = pin;
+    // Where the first burst starts from; the button is released at boot but for a finger on it.
+    _down = gpio_get_level(pin) == 0;
 
     ESP_RETURN_ON_ERROR(gpio_set_intr_type(pin, GPIO_INTR_ANYEDGE), TAG, "Cannot interrupt on the button's edges");
 
@@ -75,12 +77,19 @@ void IRAM_ATTR ButtonEdges::on_edge() {
     const auto previous = _last_edge_time;
     _last_edge_time = now;
 
+    // Each edge's interrupt reads the level, so the last one of a burst reads where the pin settled.
+    // gpio_get_level() is in flash.
+    const bool was_down = _down;
+    _down = gpio_ll_get_level(&GPIO, _pin) == 0;
+
     if (previous && now - previous < BOUNCE_US) {
         return;
     }
 
-    // gpio_get_level() is in flash.
-    const bool pressed = gpio_ll_get_level(&GPIO, _pin) == 0;
+    // A burst takes the button from where the one before left it to the other level. The level read at
+    // its own first edge can be a bounce's: on the bench one long press in six read as released there,
+    // and its release went unblanked as a short press.
+    const bool pressed = !was_down;
 
     uint32_t held_us = 0;
     if (pressed) {

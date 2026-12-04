@@ -6,6 +6,8 @@ comes from, and whether a change removes it.
                  [--pre CMD]... [--each CMD]... [--post CMD]...
     onset.py analyze <run dir>
     onset.py compare <run dir>...
+    onset.py session --label L [--calls 6] [--max-hours 8] [--first-click off] [--settle S]
+    onset.py analyze-session <session dir>
     onset.py selftest
 
 `run` starts and stops recording N times on the bench intercom through its debug console, with the
@@ -14,6 +16,11 @@ recording. `analyze` measures the first 1.5 s of each recording three times: in 
 sent, in the AFE's input (the mic, before the AFE) and in the AFE's output, so an artefact shows
 whether the mic's own samples carry it or the AFE makes it. See README.md, "The start of the mic
 stream: onset".
+
+`session` leaves the recordings to real calls, which IntercomServer starts and stops: it follows the
+serial log for the recorder's start and stop, saves each call as it ends, and switches the click
+blanker between calls. `analyze-session` measures each call's button release, pops and opening
+speech. See README.md, "Real calls: onset session".
 
 A run directory holds, per recording k (from 1): rec-k-stream.wav, rec-k-dump-in.wav (the mic left,
 the reference right), rec-k-dump-out.wav; and serial.log (the device's lines over the run, as the
@@ -31,12 +38,14 @@ import argparse
 import datetime
 import json
 import math
+import os
 import re
 import signal
 import sys
 import tempfile
 import time
-from collections import Counter
+import traceback
+from collections import Counter, deque
 from pathlib import Path
 
 import numpy as np
@@ -44,7 +53,7 @@ import numpy as np
 import analysis
 import capture
 from analysis import RATE, read_wav, write_wav
-from bench import Console, ConsoleError
+from bench import PROMPT, Console, ConsoleError
 from listen import runs
 
 RUNS_ROOT = Path("/work/scratch/onset-runs")
@@ -104,6 +113,14 @@ def _interrupt(*_):
 # --- The run ----------------------------------------------------------------------------------------
 
 
+class Clock:
+    """The time the run and the session go by; the selftest's session runs on a virtual one."""
+
+    monotonic = staticmethod(time.monotonic)
+    sleep = staticmethod(time.sleep)
+    time = staticmethod(time.time)
+
+
 class CursorConsole(Console):
     """The console, keeping the log cursor of the last line it wrote."""
 
@@ -120,25 +137,26 @@ class Session:
     """The run's console calls, each with its time (seconds from t0) and log cursor; what it set up, to
     undo; and the restarts it waited out, after which it sets the endpoint and the dump up again."""
 
-    def __init__(self, console, t0, mic_target, dump_target, settle):
+    def __init__(self, console, t0, mic_target, dump_target, settle, clock=Clock):
         self.console = console
         self.t0 = t0
         self.mic_target = mic_target
         self.dump_target = dump_target
         self.settle = settle
+        self.clock = clock
         self.events = []
         self.active = set()
         self.restarts = []
 
     def _event(self, line):
-        event = {"line": line, "sent": round(time.monotonic() - self.t0, 4), "wall": utc_now()}
+        event = {"line": line, "sent": round(self.clock.monotonic() - self.t0, 4), "wall": utc_now()}
         self.events.append(event)
         self.console.last_cursor = None
         return event
 
     def _done(self, event):
         event["cursor"] = self.console.last_cursor
-        event["done"] = round(time.monotonic() - self.t0, 4)
+        event["done"] = round(self.clock.monotonic() - self.t0, 4)
 
     def call(self, line, expect=None, timeout=15):
         event = self._event(line)
@@ -475,39 +493,43 @@ def save_run(run_dir, meta, cycles, mic, dump, log_lines):
         }
         stream, rec["stream"] = stream_recording(window(mic, start, end))
         write_wav(run_dir / f"rec-{k}-stream.wav", stream)
-        part = window(dump, start, end)
-        if part:
-            arrays, stats = capture.reassemble_dump(part)
-            inp, out = stats.get("afe_input", {}), stats.get("afe_output", {})
-            sequence = stats.get("sequence", {})
+        rec["dump"], sequence = write_dump(run_dir, f"rec-{k}", window(dump, start, end))
+        if sequence:
             # The datagrams lost between the previous window's last and this one's first; a dump that
             # started again, after a boot, counts from 0.
-            between = 0
-            if sequence and last_sequence is not None and sequence["first"] > last_sequence:
-                between = sequence["first"] - last_sequence - 1
-            if sequence:
-                last_sequence = sequence["last"]
-            rec["dump"] = {
-                "datagrams": stats["datagrams"],
-                "invalid": stats["invalid"],
-                "in_first_frame": inp.get("first_frame"),
-                "in_frames": inp.get("frames"),
-                "in_missing_frames": inp.get("missing_frames"),
-                "out_first_frame": out.get("first_frame"),
-                "out_frames": out.get("frames"),
-                "out_missing_frames": out.get("missing_frames"),
-                "sequence_missing": sequence.get("missing", 0) + between,
-                "sequence_out_of_order": sequence.get("out_of_order", 0),
-            }
-            if "afe_input" in arrays:
-                write_wav(run_dir / f"rec-{k}-dump-in.wav", arrays["afe_input"])
-            if "afe_output" in arrays:
-                write_wav(run_dir / f"rec-{k}-dump-out.wav", arrays["afe_output"][:, 0])
-        else:
-            rec["dump"] = None
+            if last_sequence is not None and sequence["first"] > last_sequence:
+                rec["dump"]["sequence_missing"] += sequence["first"] - last_sequence - 1
+            last_sequence = sequence["last"]
         recordings.append(rec)
     meta["recordings"] = recordings
     (run_dir / "meta.json").write_text(json.dumps(meta, indent=2, default=analysis._json_default) + "\n")
+
+
+def write_dump(run_dir, stem, part):
+    """One window's dump datagrams as <stem>-dump-in.wav (mic, reference) and <stem>-dump-out.wav; its
+    first frames and counts, None without datagrams, and its sequence range."""
+    if not part:
+        return None, {}
+    arrays, stats = capture.reassemble_dump(part)
+    inp, out = stats.get("afe_input", {}), stats.get("afe_output", {})
+    sequence = stats.get("sequence", {})
+    if "afe_input" in arrays:
+        write_wav(Path(run_dir) / f"{stem}-dump-in.wav", arrays["afe_input"])
+    if "afe_output" in arrays:
+        write_wav(Path(run_dir) / f"{stem}-dump-out.wav", arrays["afe_output"][:, 0])
+    counts = {
+        "datagrams": stats["datagrams"],
+        "invalid": stats["invalid"],
+        "in_first_frame": inp.get("first_frame"),
+        "in_frames": inp.get("frames"),
+        "in_missing_frames": inp.get("missing_frames"),
+        "out_first_frame": out.get("first_frame"),
+        "out_frames": out.get("frames"),
+        "out_missing_frames": out.get("missing_frames"),
+        "sequence_missing": sequence.get("missing", 0),
+        "sequence_out_of_order": sequence.get("out_of_order", 0),
+    }
+    return counts, sequence
 
 
 # --- The measures -------------------------------------------------------------------------------------
@@ -536,12 +558,12 @@ def band_share(x, lo_hz, hi_hz, demean):
     return float(power[(f >= lo_hz) & (f < hi_hz)].sum() / total) if total > 0 else None
 
 
-def find_pops(x):
-    """3 ms windows of the first 1.5 s whose peak is above POP_DBFS and POP_OVER_DB over the median
-    window peak of the ±100 ms around; windows within 20 ms of each other are one pop. Each at its
-    loudest sample, with the 1-2 kHz share of the 20 ms after it (less its mean): from half a window
+def find_pops(x, span=HEAD):
+    """3 ms windows of the first 1.5 s (span) whose peak is above POP_DBFS and POP_OVER_DB over the
+    median window peak of the ±100 ms around; windows within 20 ms of each other are one pop. Each at
+    its loudest sample, with the 1-2 kHz share of the 20 ms after it (less its mean): from half a window
     past the peak, where a 3 ms pop peaking in its middle ends, so the share is its ring's."""
-    head = x[:HEAD]
+    head = x[:span]
     n = len(head) // POP_WINDOW
     if not n:
         return []
@@ -977,6 +999,767 @@ def load_result(run_dir, reanalyze=False):
     return result
 
 
+# --- The session: real calls, followed in the serial log ----------------------------------------------
+
+# I2SRecordingDevice's lines the session keys on. The console's prompt can share a device's line, so
+# each is searched for rather than anchored; the E lines of a start or a stop that did nothing do not
+# match.
+START_LINE = re.compile(r"I2SRecordingDevice: Starting recorder\s*$")
+STOP_LINE = re.compile(r"I2SRecordingDevice: Stopping recorder\s*$")
+RECORDING_STARTS_LINE = re.compile(r"Recording starts at mic frame (\d+); the block ended (-?\d+) us before its read returned")
+# main/ClickBlanker.h: frames count from the recording's first frame, which is the stream's first
+# sample, B exclusive; P is whole dB, -96 for silence; the reason "short press" or "blanking off".
+RELEASED_LINE = re.compile(
+    r"Button released at frame (-?\d+) of the recording, held (\d+) ms: "
+    r"(?:blanked frames (-?\d+)-(-?\d+)|not blanked \((.*)\)), peak (\S+) dBFS"
+)
+PRESSED_LINE = re.compile(r"Button pressed at frame (-?\d+) of the recording: not blanked, peak (\S+) dBFS")
+# DebugConsole's answers when the app cannot take a command now.
+CONSOLE_REFUSED = re.compile(r"has not started yet|queue is full|did not answer within|The console failed")
+CLICK_WORD = re.compile(r"\b(on|off)\b", re.IGNORECASE)
+
+CALL_MIN_S = 1.5  # a shorter recording is a mis-press, not a call
+QUIET_S = 1.0  # a call ends this long after its Stopping recorder, once the datagrams stopped as long
+CLOSE_CAP_S = 10.0  # ... or this long after it, whatever still arrives
+WINDOW_MARGIN_S = 1.0  # a call's datagrams from this long before its Starting recorder's bench time
+POLL_S = 0.5
+RETRY_S = 10.0  # a console step that failed is tried again after this
+CONTEXT_S = 10.0  # call-k-serial.log starts this long before the Starting recorder
+GRACE_S = 600.0  # past --max-hours, a call in progress gets this long to end
+KEEP_S = 3.0  # between calls, the datagrams kept, for a call whose start line the poll has yet to see
+
+
+def line_unix(line):
+    return datetime.datetime.fromisoformat(line["time"].replace("Z", "+00:00")).timestamp()
+
+
+def click_state(reply):
+    """`on` or `off`, the last such word in the console's reply; None without one."""
+    words = [m.group(1).lower() for text in reply or [] for m in CLICK_WORD.finditer(text)]
+    return words[-1] if words else None
+
+
+def parse_peak(text):
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+def parse_call_lines(lines, start_cursor):
+    """The firmware's lines of one recording, from its Starting recorder on: where it started, what was
+    dropped, and the button's presses and releases. The release that opens the call is the first one
+    before any press (the long press started the recording, so its press came before); the presses
+    and releases after it are the hang-up's."""
+    own = [l for l in lines or [] if not l.get("marker") and l["cursor"] >= start_cursor]
+    result = {"recording_starts": None, "dropped_ms": None, "release": None, "hang_up": None, "buttons": [], "warnings": [], "boot": False}
+    dropped = []
+    for line in own:
+        text = line["text"]
+        if text.startswith(PROMPT):
+            text = text[len(PROMPT) :]
+        if m := RECORDING_STARTS_LINE.search(text):
+            if result["recording_starts"] is None:
+                result["recording_starts"] = {"mic_frame": int(m.group(1)), "lateness_us": int(m.group(2))}
+        elif m := DROPPED_LINE.search(text):
+            dropped.append(int(m.group(1)))
+        elif m := RELEASED_LINE.search(text):
+            frame = int(m.group(1))
+            result["buttons"].append(
+                {
+                    "kind": "release",
+                    "frame": frame,
+                    "ms": round(frame * 1000 / RATE, 1),
+                    "held_ms": int(m.group(2)),
+                    "blanked": None if m.group(3) is None else [int(m.group(3)), int(m.group(4))],
+                    "reason": m.group(5),
+                    "peak_dbfs": parse_peak(m.group(6)),
+                    "cursor": line["cursor"],
+                }
+            )
+        elif m := PRESSED_LINE.search(text):
+            frame = int(m.group(1))
+            result["buttons"].append(
+                {"kind": "press", "frame": frame, "ms": round(frame * 1000 / RATE, 1), "peak_dbfs": parse_peak(m.group(2)), "cursor": line["cursor"]}
+            )
+        elif BOOT_BANNER in text:
+            result["boot"] = True
+        if WARNING_LINE.match(text):
+            result["warnings"].append(text)
+    result["dropped_ms"] = sum(dropped) if dropped else None
+    buttons = result["buttons"]
+    first_press = next((i for i, b in enumerate(buttons) if b["kind"] == "press"), len(buttons))
+    result["release"] = next((b for b in buttons[:first_press] if b["kind"] == "release"), None)
+    presses = [i for i, b in enumerate(buttons) if b["kind"] == "press"]
+    if presses:
+        i = presses[-1]
+        release = next((b for b in buttons[i + 1 :] if b["kind"] == "release"), None)
+        result["hang_up"] = {"press": buttons[i], "release": release}
+    result["warnings"] = result["warnings"][:20]
+    return result
+
+
+class Follower:
+    """A session's loop. It follows the serial log for the recorder's starts and stops; cuts each
+    recording's datagrams out by its time window, from its Starting recorder to once the stream went
+    quiet after its Stopping recorder, and saves it as a call when it lasted CALL_MIN_S; switches the
+    click blanker between calls; and after a boot sets the endpoint, the dump and the blanker again.
+    It keeps going through a bench or console that fails, trying again, until it has its calls or its
+    time is up."""
+
+    def __init__(self, console, receivers, out_dir, meta, session, calls, max_s, first_click, settle, clock=Clock, echo=True):
+        self.console = console
+        self.receivers = receivers  # {"stream": Receiver, "dump": Receiver}
+        self.dir = Path(out_dir)
+        self.meta = meta
+        self.session = session
+        self.calls_wanted = calls
+        self.clock = clock
+        self.t0 = session.t0
+        self.deadline = self.t0 + max_s
+        self.settle = settle
+        self.echo = echo
+        self.click_wanted = first_click
+        self.click_applied = None  # since the last boot, by this session
+        self.targets_set = False
+        self.device = "up"  # "booting" from a boot's banner, "settling" from its Startup complete
+        self.boot_at = self.ready_at = self.retry_at = 0.0
+        self.call = None
+        self.window_floor = -math.inf
+        self.buffers = {"stream": [], "dump": []}
+        self.recent = deque(maxlen=5000)
+        self.cursor = None
+        self.poll_failing = None
+        self.last_error = None
+        self.grace_said = False
+        for key in ("calls", "short_recordings", "boots", "click_changes", "warnings"):
+            meta.setdefault(key, [])
+        meta.setdefault("outside_calls", {"stream": 0, "dump": 0})
+        self.log_file = open(self.dir / "session.log", "a")
+        self.serial_file = open(self.dir / "serial.log", "a")
+
+    def say(self, message):
+        self.log_file.write(f"{utc_now()} {message}\n")
+        self.log_file.flush()
+        if self.echo:
+            print(message, flush=True)
+
+    def warn(self, message):
+        self.meta["warnings"].append(message)
+        self.say(f"warning: {message}")
+
+    def rel(self, mono):
+        return None if mono is None else round(mono - self.t0, 3)
+
+    def line_mono(self, line):
+        """A log line's bench time on the monotonic clock the datagrams' arrivals are on."""
+        try:
+            return line_unix(line) - (self.clock.time() - self.clock.monotonic())
+        except (KeyError, TypeError, ValueError):
+            return self.clock.monotonic()
+
+    def write_meta(self):
+        self.meta["console"] = self.session.events
+        path = self.dir / "meta.json"
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(self.meta, indent=2, default=analysis._json_default) + "\n")
+        os.replace(tmp, path)
+
+    # The loop.
+
+    def follow(self):
+        self.cursor = self.console.log_cursor()
+        self.meta["log_cursor_start"] = self.cursor
+        self.say(
+            f"Following the serial log from cursor {self.cursor} for {self.calls_wanted} calls of {CALL_MIN_S} s or more, "
+            f"until {datetime.datetime.fromtimestamp(self.clock.time() + self.deadline - self.clock.monotonic(), datetime.timezone.utc):%Y-%m-%d %H:%M} UTC"
+        )
+        try:
+            state = self.session.state()
+            self.meta["state_before"] = state
+            if state.get("recording"):
+                self.warn("the device is recording as the session starts: that recording is not a call")
+        except Exception as error:  # noqa: BLE001 - the state is a record, not a need
+            self.warn(f"state: {error}")
+        self.reconcile()
+        while True:
+            self.drain()
+            self.poll()
+            self.close_if_quiet()
+            reason = self.finished()
+            if reason:
+                return reason
+            self.reconcile()
+            self.clock.sleep(POLL_S)
+
+    def finished(self):
+        if len(self.meta["calls"]) >= self.calls_wanted:
+            return f"{len(self.meta['calls'])} calls"
+        now = self.clock.monotonic()
+        if now < self.deadline:
+            return None
+        if self.call is None:
+            return "--max-hours"
+        if now >= self.deadline + GRACE_S:
+            return "--max-hours, with a call in progress"
+        if not self.grace_said:
+            self.grace_said = True
+            self.say(f"--max-hours is up: waiting up to {GRACE_S / 60:.0f} minutes for the call in progress")
+        return None
+
+    def finish(self, reason):
+        """Saves the call in progress, tears down (dump off, endpoint remove, click on) and analyses."""
+        self.meta["ended_by"] = reason
+        try:
+            self.drain()
+            if self.call is not None:
+                self.close_call(self.clock.monotonic(), f"the session ended ({reason})")
+        except Exception:  # noqa: BLE001 - the teardown still has to run
+            self.say("Saving the call in progress failed:\n" + traceback.format_exc())
+        self.say(f"Ending ({reason}): tearing down")
+        self.session.teardown(self.meta["warnings"])
+        try:
+            self.session.call("click on")
+        except Exception as error:  # noqa: BLE001
+            self.warn(f"teardown 'click on': {error}")
+        self.meta["ended_utc"] = utc_now()
+        self.write_meta()
+        self.log_file.flush()
+        self.serial_file.close()
+
+    def drain(self):
+        """Moves what the receivers got into the session's buffers; between calls, drops what is too
+        old to belong to one."""
+        for name, receiver in self.receivers.items():
+            n = len(receiver.datagrams)
+            if n:
+                self.buffers[name].extend(receiver.datagrams[:n])
+                del receiver.datagrams[:n]
+        if self.call is None:
+            keep = self.clock.monotonic() - KEEP_S
+            for name, buffer in self.buffers.items():
+                old = sum(1 for t, _ in buffer if t < keep)
+                if old:
+                    self.meta["outside_calls"][name] += old
+                    self.buffers[name] = [d for d in buffer if d[0] >= keep]
+
+    def last_arrival(self):
+        last = [buffer[-1][0] for buffer in self.buffers.values() if buffer]
+        return max(last) if last else None
+
+    def poll(self):
+        try:
+            answer = self.console._call("GET", "/log", params={"since": self.cursor, "limit": 5000}, timeout=30)
+        except Exception as error:  # noqa: BLE001 - the bench may restart or lose its page: keep trying
+            if self.poll_failing is None:
+                self.poll_failing = self.clock.monotonic()
+                self.say(f"The bench log cannot be read: {error}; trying again every {POLL_S} s")
+            return
+        if self.poll_failing is not None:
+            self.say(f"The bench log answers again, after {self.clock.monotonic() - self.poll_failing:.0f} s")
+            self.poll_failing = None
+        if answer.get("truncated"):
+            self.warn(f"the bench log no longer holds every line after cursor {self.cursor}: read /work/.bench for them")
+        for line in answer.get("lines") or []:
+            if line["cursor"] <= self.cursor:
+                continue
+            self.cursor = line["cursor"]
+            self.handle(line)
+
+    def handle(self, line):
+        self.serial_file.write(f"{line['time']} {line['cursor']} {'=' if line.get('marker') else '|'} {line['text']}\n")
+        self.serial_file.flush()
+        self.recent.append(line)
+        if self.call is not None:
+            self.call["lines"].append(line)
+        text = line["text"]
+        if line.get("marker"):
+            if not text.startswith("console: "):
+                self.say(f"Bench: {text}")
+            return
+        if BOOT_BANNER in text:
+            self.on_boot(line)
+        elif STARTUP_COMPLETE in text:
+            self.on_startup(line)
+        elif START_LINE.search(text):
+            self.on_start(line)
+        elif STOP_LINE.search(text):
+            self.on_stop(line)
+        elif self.call is not None and (RELEASED_LINE.search(text) or PRESSED_LINE.search(text)):
+            self.say(f"  {text.removeprefix(PROMPT)}")
+
+    # The device's events.
+
+    def forget_setup(self):
+        """A boot cleared the endpoint, the dump and the blanker's state."""
+        self.targets_set = False
+        self.click_applied = None
+        self.session.active.clear()
+
+    def on_boot(self, line):
+        self.say(f"The device boots (cursor {line['cursor']}): the endpoint, the dump and the blanker go on again after it")
+        if self.call is not None:
+            self.close_call(self.clock.monotonic(), "a boot")
+        self.forget_setup()
+        self.device = "booting"
+        self.boot_at = self.clock.monotonic()
+        self.meta["boots"].append({"cursor": line["cursor"], "utc": line["time"], "at_s": self.rel(self.line_mono(line))})
+
+    def on_startup(self, line):
+        if self.device != "booting":
+            # A boot whose banner the log missed.
+            self.forget_setup()
+        self.device = "settling"
+        self.ready_at = self.clock.monotonic() + self.settle
+        self.say(f"Startup complete: setting the device up in {self.settle:g} s")
+
+    def on_start(self, line):
+        mono = self.line_mono(line)
+        if self.call is not None:
+            c = self.call
+            if c.get("stop_mono") is None:
+                boundary, why = mono - WINDOW_MARGIN_S, "the next Starting recorder, without a Stopping recorder"
+            else:
+                boundary, why = max(c["stop_mono"] + (mono - c["stop_mono"]) / 2, mono - WINDOW_MARGIN_S), "stop"
+            self.close_call(max(boundary, c["window_start"]), why)
+        if self.device != "up":
+            self.device = "up"
+            if not self.targets_set:
+                self.warn("a recording started before the session had set the device up again after a boot: setting it up now")
+        self.call = {
+            "start_mono": mono,
+            "start_cursor": line["cursor"],
+            "start_utc": line["time"],
+            "click": self.click_applied,
+            "click_wanted": self.click_wanted,
+            "targets_set": self.targets_set,
+            "window_start": max(self.window_floor, mono - WINDOW_MARGIN_S),
+            "lines": [l for l in self.recent if self.line_mono(l) >= mono - CONTEXT_S],
+        }
+        self.say(f"Recording starts (cursor {line['cursor']}), click blanker {self.click_applied or 'unknown'}")
+
+    def on_stop(self, line):
+        c = self.call
+        if c is None or c.get("stop_mono") is not None:
+            self.say(f"Stopping recorder (cursor {line['cursor']}) without a start the session saw: ignored")
+            return
+        c.update(stop_mono=self.line_mono(line), stop_cursor=line["cursor"], stop_utc=line["time"])
+        self.say(f"Recording stops after {c['stop_mono'] - c['start_mono']:.1f} s")
+
+    def close_if_quiet(self):
+        c = self.call
+        if c is None or c.get("stop_mono") is None:
+            return
+        now = self.clock.monotonic()
+        last = self.last_arrival()
+        quiet = last is None or now - last >= QUIET_S
+        since_stop = now - c["stop_mono"]
+        if (quiet and since_stop >= QUIET_S) or since_stop >= CLOSE_CAP_S:
+            self.close_call(now, "stop" if quiet else f"stop, the datagrams still coming {CLOSE_CAP_S:g} s after it")
+
+    def close_call(self, end, why):
+        c, self.call = self.call, None
+        c["window_end"], c["ended_by"] = end, why
+        self.window_floor = end
+        parts = {}
+        for name, buffer in self.buffers.items():
+            before = sum(1 for t, _ in buffer if t < c["window_start"])
+            self.meta["outside_calls"][name] += before
+            parts[name] = [d for d in buffer if c["window_start"] <= d[0] < end]
+            self.buffers[name] = [d for d in buffer if d[0] >= end]
+        record = self.save_call(c, parts)
+        if record is not None and len(self.meta["calls"]) < self.calls_wanted:
+            had = record["click"] or self.click_wanted
+            self.click_wanted = "on" if had == "off" else "off"
+
+    def save_call(self, c, parts):
+        stop = c.get("stop_mono")
+        seconds = (stop if stop is not None else c["window_end"]) - c["start_mono"]
+        record = {
+            "start_utc": c["start_utc"],
+            "stop_utc": c.get("stop_utc"),
+            "seconds": round(seconds, 2),
+            "start_s": self.rel(c["start_mono"]),
+            "stop_s": self.rel(stop),
+            "window_s": [self.rel(c["window_start"]), self.rel(c["window_end"])],
+            "start_cursor": c["start_cursor"],
+            "stop_cursor": c.get("stop_cursor"),
+            "ended_by": c["ended_by"],
+            "click": c["click"],
+            "click_wanted": c["click_wanted"],
+            "targets_set_at_start": c["targets_set"],
+            "datagrams": {name: len(part) for name, part in parts.items()},
+        }
+        if seconds < CALL_MIN_S:
+            self.meta["short_recordings"].append(record)
+            self.write_meta()
+            self.say(f"A {seconds:.1f} s recording, under {CALL_MIN_S} s: a mis-press, not a call; the blanker stays {c['click']}")
+            return None
+        k = len(self.meta["calls"]) + 1
+        record = {"call": k, **record}
+        stream, record["stream"] = stream_recording(parts["stream"])
+        write_wav(self.dir / f"call-{k}-stream.wav", stream)
+        record["dump"], _ = write_dump(self.dir, f"call-{k}", parts["dump"])
+        write_serial(self.dir / f"call-{k}-serial.log", c["lines"])
+        record["firmware"] = parse_call_lines(c["lines"], c["start_cursor"])
+        self.meta["calls"].append(record)
+        self.write_meta()
+        release = record["firmware"]["release"]
+        self.say(
+            f"Call {k} saved: {seconds:.1f} s, click blanker {c['click']}, {len(stream) / RATE:.1f} s of stream "
+            f"({record['stream'].get('missing', 0)} packets missing), "
+            + (f"released at {release['ms']:.0f} ms" if release else "no release logged")
+        )
+        try:
+            self.say(save_session(self.dir, analyze_session(self.dir)))
+        except Exception:  # noqa: BLE001 - the analysis runs again at the end; the session goes on
+            self.say("The analysis failed:\n" + traceback.format_exc())
+        return record
+
+    # Setting the device up.
+
+    def reconcile(self):
+        """Sets the endpoint and the dump when a boot cleared them, and the blanker to the state the
+        next call is to have; between calls, as the device is up and settled."""
+        now = self.clock.monotonic()
+        if now < self.retry_at:
+            return
+        if self.device == "booting":
+            if now - self.boot_at < BOOT_TIMEOUT_S:
+                return
+            self.say(f"No Startup complete within {BOOT_TIMEOUT_S} s of the boot: setting the device up anyway")
+            self.device = "up"
+        if self.device == "settling":
+            if now < self.ready_at:
+                return
+            self.device = "up"
+        try:
+            if not self.targets_set:
+                self.session.add_targets()
+                self.targets_set = True
+                self.say(f"Endpoint {self.session.mic_target} and dump {self.session.dump_target} set")
+            if self.call is None and self.click_applied != self.click_wanted:
+                self.set_click(self.click_wanted)
+            self.last_error = None
+        except Exception as error:  # noqa: BLE001 - the bench or the device may be away: try again
+            text = str(error)
+            if text != self.last_error:
+                self.say(f"Setting the device up failed: {text}; trying again every {RETRY_S:.0f} s")
+            self.last_error = text
+            self.retry_at = now + RETRY_S
+
+    def set_click(self, state):
+        event = self.session.call(f"click {state}")
+        reply = event.get("reply") or []
+        if any(CONSOLE_REFUSED.search(text) for text in reply):
+            raise ConsoleError(f"click {state}: {' / '.join(reply)}")
+        self.click_applied = state
+        readback = None
+        try:
+            readback = click_state(self.session.call("click").get("reply"))
+        except ConsoleError as error:
+            self.say(f"Reading the blanker back failed: {error}")
+        self.meta["click_changes"].append({"at_s": self.rel(self.clock.monotonic()), "utc": utc_now(), "state": state, "reply": reply, "readback": readback})
+        self.write_meta()
+        if readback is not None and readback != state:
+            self.warn(f"click {state} reads back as {readback}")
+        self.say(f"Click blanker {state} for the next call (reads back {readback or 'unknown'})")
+
+
+def session(args):
+    from echo_test import public_host
+
+    host = args.public_host or public_host()
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    out_dir = Path(args.out) / f"{stamp}-{args.label}"
+    mic_target, dump_target = f"{host}:{MIC_PORT}", f"{host}:{DUMP_PORT}"
+
+    console = CursorConsole()
+    missing = {"endpoint", "dump", "click", "state"} - console.commands()
+    if missing:
+        sys.exit(f"The firmware's console lacks {', '.join(sorted(missing))}")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    meta = {
+        "label": args.label,
+        "kind": "onset-session",
+        "started_utc": stamp,
+        "t0_utc": utc_now(),
+        "args": {k: v for k, v in vars(args).items() if k != "func"},
+        "mic_target": mic_target,
+        "dump_target": dump_target,
+        "rate": RATE,
+    }
+    receivers = {
+        "stream": capture.Receiver(capture.bind_udp(MIC_PORT), "mic"),
+        "dump": capture.Receiver(capture.bind_udp(DUMP_PORT), "dump"),
+    }
+    for receiver in receivers.values():
+        receiver.start()
+    target = Session(console, time.monotonic(), mic_target, dump_target, args.settle)
+    follower = Follower(
+        console, receivers, out_dir, meta, target, args.calls, args.max_hours * 3600, args.first_click, args.settle
+    )
+    print(f"Session directory {out_dir}", flush=True)
+    signal.signal(signal.SIGTERM, _interrupt)
+    for sig in (signal.SIGHUP, signal.SIGINT):
+        # nohup ignores SIGHUP, and a shell's `&` SIGINT: a detached session keeps that.
+        if signal.getsignal(sig) is not signal.SIG_IGN:
+            signal.signal(sig, _interrupt)
+    reason = "error"
+    try:
+        reason = follower.follow()
+    except KeyboardInterrupt:
+        reason = "a signal"
+    except Exception:  # noqa: BLE001 - a bug still tears down and saves
+        follower.say("The session failed:\n" + traceback.format_exc())
+    try:
+        follower.finish(reason)
+    except KeyboardInterrupt:
+        meta["warnings"].append("teardown interrupted")
+        follower.write_meta()
+    finally:
+        for receiver in receivers.values():
+            receiver.stop()
+    meta["senders"] = {name: dict(receiver.senders) for name, receiver in receivers.items()}
+    follower.write_meta()
+    if meta["calls"]:
+        follower.say(save_session(out_dir, analyze_session(out_dir)))
+    follower.say(f"Done: {out_dir}")
+    if reason == "error":
+        sys.exit(1)
+
+
+# --- The session's analysis ---------------------------------------------------------------------------
+
+SESSION_POP_SPAN = 2 * RATE
+RELEASE_WINDOW = (int(-0.010 * RATE), int(0.060 * RATE))
+RELEASE_AROUND = int(0.300 * RATE)
+POP_NEAR = int(0.060 * RATE)
+SPEECH_FRAME = int(0.010 * RATE)
+SPEECH_OVER_DB = 15.0
+SPEECH_HEAD = int(0.100 * RATE)
+FLOOR_SPAN = RATE // STEADY_FRAME  # the quietest second, in 32 ms frames
+SESSION_SIGNALS = ("stream", "in")
+
+
+def release_measures(x, frame):
+    """The window from 10 ms before the release to 60 ms after it: its peak and 1-2 kHz share; and the
+    peak of the ±300 ms around the release outside that window, to show whether the release stands out."""
+    if frame is None:
+        return None
+    lo, hi = frame + RELEASE_WINDOW[0], frame + RELEASE_WINDOW[1]
+    window = analysis.take(x, lo, hi)
+    if not len(window):
+        return None
+    around = np.concatenate([analysis.take(x, frame - RELEASE_AROUND, lo), analysis.take(x, hi, frame + RELEASE_AROUND)])
+    peak = to_dbfs(np.abs(window).max())
+    around_peak = to_dbfs(np.abs(around).max()) if len(around) else None
+    share = band_share(window, *RING_BAND, demean=True)
+    return {
+        "window_peak_dbfs": round(peak, 1),
+        "window_1_2k_share": None if share is None else round(share, 3),
+        "around_peak_dbfs": None if around_peak is None else round(around_peak, 1),
+        "stands_out_db": None if around_peak is None else round(peak - around_peak, 1),
+    }
+
+
+def room_floor(x):
+    """The median 32 ms RMS of the call's quietest second, in dBFS, and where that second starts; 32 ms
+    frames of exact silence (lost packets) are left out."""
+    n = len(x) // STEADY_FRAME
+    if n < 2:
+        return None, None
+    power = np.mean(np.square(x[: n * STEADY_FRAME].reshape(n, STEADY_FRAME)), axis=1)
+    span = min(FLOOR_SPAN, n)
+    best = None
+    for i in range(n - span + 1):
+        frames = power[i : i + span]
+        frames = frames[frames > 0]
+        if len(frames) < 0.8 * span:
+            continue
+        energy = float(frames.mean())
+        if best is None or energy < best[0]:
+            best = (energy, i, frames)
+    if best is None:
+        return None, None
+    level = 10 * np.log10(best[2] / FS**2)
+    return round(float(np.median(level)), 1), round(best[1] * STEADY_FRAME / RATE, 2)
+
+
+def call_signal(x, release_frame):
+    """One call's signal: the thump numbers `analyze` has, the release's window, the first 2 s's pops,
+    and where the speech starts."""
+    if x is None or len(x) < STEP_SPAN:
+        return None
+    start = signal_metrics(x)
+    pops = find_pops(x, SESSION_POP_SPAN)
+    for pop in pops:
+        pop["near_release"] = None if release_frame is None else abs(round(pop["time_s"] * RATE) - release_frame) <= POP_NEAR
+    floor, floor_at = room_floor(x)
+    rms10 = frame_rms_dbfs(x, SPEECH_FRAME)
+    speech_ms = None
+    if floor is not None:
+        above = np.flatnonzero(rms10 > floor + SPEECH_OVER_DB)
+        speech_ms = int(above[0]) * SPEECH_FRAME * 1000 // RATE if len(above) else None
+    return {
+        "seconds": round(len(x) / RATE, 2),
+        "step_dbfs": start["step_dbfs"],
+        "step_mean": start["step_mean"],
+        "onset_ms": start["onset_ms"],
+        "step2": start["step2"],
+        "release": release_measures(x, release_frame),
+        "pops": pops,
+        "floor_dbfs": floor,
+        "floor_at_s": floor_at,
+        "speech_ms": speech_ms,
+        "head_10ms_dbfs": [round(float(v), 1) for v in rms10[: SPEECH_HEAD // SPEECH_FRAME]],
+    }
+
+
+def analyze_session(session_dir):
+    session_dir = Path(session_dir)
+    meta = json.loads((session_dir / "meta.json").read_text())
+    result = {
+        "session": session_dir.name,
+        "label": meta.get("label"),
+        "ended_by": meta.get("ended_by"),
+        "short_recordings": len(meta.get("short_recordings") or []),
+        "boots": len(meta.get("boots") or []),
+        "calls": [],
+        "notes": list(meta.get("warnings") or []),
+    }
+    for call in meta.get("calls") or []:
+        k = call["call"]
+        lines = read_serial(session_dir / f"call-{k}-serial.log")
+        firmware = parse_call_lines(lines, call["start_cursor"]) if lines is not None else call.get("firmware") or {}
+        release = firmware.get("release") or {}
+        frame = release.get("frame")
+        stream = read_wav(session_dir / f"call-{k}-stream.wav")
+        dump_in = read_wav(session_dir / f"call-{k}-dump-in.wav")
+        mic = dump_in[:, 0] if dump_in is not None and dump_in.ndim == 2 else None
+        if frame is None:
+            result["notes"].append(f"call {k}: no button release logged before a press")
+        if (call.get("stream") or {}).get("missing"):
+            result["notes"].append(f"call {k}: {call['stream']['missing']} stream packets missing, as silence")
+        result["calls"].append(
+            {
+                "call": k,
+                "click": call.get("click"),
+                "seconds": call.get("seconds"),
+                "start_utc": call.get("start_utc"),
+                "ended_by": call.get("ended_by"),
+                "firmware": firmware,
+                "stream_packets": call.get("stream"),
+                "signals": {"stream": call_signal(stream, frame), "in": call_signal(mic, frame)},
+            }
+        )
+    result["by_click"] = {}
+    for state in ("off", "on"):
+        calls = [c for c in result["calls"] if c["click"] == state]
+        released = [c["signals"]["stream"] for c in calls if c["signals"]["stream"] and c["signals"]["stream"]["release"]]
+        result["by_click"][state] = {
+            "calls": len(calls),
+            "with_release": len(released),
+            "stream_pop_at_release": sum(1 for m in released if any(p["near_release"] for p in m["pops"])),
+            "stream_stands_out_db_median": (
+                round(float(np.median([m["release"]["stands_out_db"] for m in released if m["release"]["stands_out_db"] is not None])), 1)
+                if any(m["release"]["stands_out_db"] is not None for m in released)
+                else None
+            ),
+        }
+    return result
+
+
+def session_table(result):
+    def pair(entry, render):
+        return "/".join(render(entry["signals"].get(name)) for name in SESSION_SIGNALS)
+
+    def per(key, spec):
+        return lambda m: "-" if not m else fmt(m[key], spec)
+
+    def rel(key, spec, scale=1):
+        return lambda m: "-" if not m or not m["release"] or m["release"][key] is None else fmt(scale * m["release"][key], spec)
+
+    def pops(m):
+        if not m:
+            return "-"
+        if not m["pops"]:
+            return "0"
+        return ",".join(f"{p['time_s']:.2f}{'*' if p['near_release'] else ''}" for p in m["pops"])
+
+    def release(entry, key, spec):
+        r = (entry["firmware"] or {}).get("release")
+        return "-" if not r else fmt(r[key], spec)
+
+    def blank(entry):
+        r = (entry["firmware"] or {}).get("release")
+        return "-" if not r else ("yes" if r["blanked"] else "no")
+
+    columns = [
+        ("call", lambda e: str(e["call"])),
+        ("click", lambda e: e["click"] or "?"),
+        ("s", lambda e: fmt(e["seconds"], ".0f")),
+        ("rel ms", lambda e: release(e, "ms", ".0f")),
+        ("held", lambda e: release(e, "held_ms", "d")),
+        ("blank", blank),
+        ("fw P", lambda e: release(e, "peak_dbfs", ".1f")),
+        ("win dBFS", lambda e: pair(e, rel("window_peak_dbfs", ".1f"))),
+        ("1-2k%", lambda e: pair(e, rel("window_1_2k_share", ".0f", 100))),
+        ("around", lambda e: pair(e, rel("around_peak_dbfs", ".1f"))),
+        ("pops s", lambda e: pair(e, pops)),
+        ("step dBFS", lambda e: pair(e, per("step_dbfs", ".1f"))),
+        ("onset ms", lambda e: pair(e, per("onset_ms", ".0f"))),
+        ("floor", lambda e: pair(e, per("floor_dbfs", ".0f"))),
+        ("speech ms", lambda e: pair(e, per("speech_ms", "d"))),
+        ("drop", lambda e: fmt((e["firmware"] or {}).get("dropped_ms"), "d")),
+    ]
+    rows = [[name for name, _ in columns]] + [[render(e) for _, render in columns] for e in result["calls"]]
+    widths = [max(len(row[i]) for row in rows) for i in range(len(columns))]
+    out = [
+        f"{result['session']}  (calls {len(result['calls'])}, mis-presses {result['short_recordings']}, boots {result['boots']}; "
+        + (f"ended by {result['ended_by']})" if result["ended_by"] else "still running)"),
+        "cells stream/in: the mic stream and the AFE's input mic; times from the recording's first frame; "
+        "pops s: * within 60 ms of the release",
+    ]
+    for row in rows:
+        out.append("  ".join(cell.rjust(width) for cell, width in zip(row, widths)))
+    for e in result["calls"]:
+        fw = e["firmware"] or {}
+        r = fw.get("release")
+        if not r:
+            opened = "no release"
+        elif r["blanked"]:
+            opened = f"blanked frames {r['blanked'][0]}-{r['blanked'][1]}"
+        else:
+            opened = f"not blanked ({r['reason']})"
+        heads = "/".join(
+            " ".join(f"{v:.0f}" for v in m["head_10ms_dbfs"]) if m else "-" for m in (e["signals"][name] for name in SESSION_SIGNALS)
+        )
+        hang = fw.get("hang_up")
+        if hang:
+            press, back = hang["press"], hang["release"]
+            hang_text = f"press {press['ms'] / 1000:.2f} s {fmt(press['peak_dbfs'], '.1f')} dBFS"
+            if back:
+                hang_text += f", release {back['ms'] / 1000:.2f} s {fmt(back['peak_dbfs'], '.1f')} dBFS"
+        else:
+            hang_text = "-"
+        out.append(f"call {e['call']}: {opened}; first 100 ms, 10 ms RMS dBFS: {heads}; hang-up {hang_text}")
+    for state, s in result["by_click"].items():
+        if s["calls"]:
+            out.append(
+                f"click {state}: {s['calls']} calls, {s['with_release']} with a release; a stream pop at it in "
+                f"{s['stream_pop_at_release']}; the release's window over its surroundings, median {fmt(s['stream_stands_out_db_median'], '.1f')} dB"
+            )
+    for note in result["notes"]:
+        out.append(f"note: {note}")
+    return "\n".join(out)
+
+
+def save_session(session_dir, result):
+    (Path(session_dir) / "session-analysis.json").write_text(json.dumps(result, indent=2, default=analysis._json_default) + "\n")
+    return session_table(result)
+
+
 # --- The selftest -------------------------------------------------------------------------------------
 
 # A modelled device: three recordings of 93 feed chunks of 512 frames. The mic's own samples carry a
@@ -1226,8 +2009,336 @@ def selftest():
             else:
                 check(m["step2"] is None, f"{what} no second step ({m['step2']})")
             check(abs(m["steady_dbfs"] - w["steady_dbfs"]) <= 0.5, f"{what} steady {m['steady_dbfs']} dBFS (planted {w['steady_dbfs']})")
+    print()
+    selftest_session(check)
     print("selftest passed" if ok else "selftest FAILED")
     return ok
+
+
+# The session's selftest: the Follower against a fake bench on a virtual clock. Two calls of 4 s with
+# speech from frame 0 and a release click at RELEASE_FRAME, which the first call (blanker off) keeps
+# and the second (on) blanks, before the AFE and the dump's input as the firmware does; a 0.8 s
+# mis-press between them, then a boot. The fake device sends the stream and the dump only while the
+# session has its endpoint and dump set, and a boot clears both.
+EPOCH = datetime.datetime(2026, 12, 4, 20, 0, tzinfo=datetime.timezone.utc).timestamp()
+FAKE_HOST = "10.0.0.9"
+SPEECH_DBFS, ROOM_DBFS = -35.0, -60.0
+SPEECH_SPANS = ((0.0, 1.2), (3.0, 3.6))  # 1.2-3.0 s is the room alone: the quietest second
+CALL_S, MISPRESS_S = 4.0, 0.8
+RELEASE_FRAME, RELEASE_HELD_MS, RELEASE_PEAK = 9600, 1350, -1
+BLANK_SPAN = (-80, 560)  # the blanker's frames around a release: 5 ms before to 35 ms after, the end exclusive
+HANG_PRESS, HANG_RELEASE = 59200, 61120  # logged only
+SESSION_PLAN = [(5.0, "call", "off"), (15.0, "mis-press", None), (20.0, "boot", None), (35.0, "call", "on")]
+
+
+class FakeClock:
+    def __init__(self, advance):
+        self.now = 0.0
+        self.advance = advance
+
+    def monotonic(self):
+        return self.now
+
+    def time(self):
+        return EPOCH + self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+        self.advance(self.now)
+
+
+class FakeReceiver:
+    def __init__(self):
+        self.datagrams = []
+        self.senders = Counter()
+
+
+class FakeBench(CursorConsole):
+    """The bench's API and the device behind it: the planned log lines and datagrams come out as the
+    virtual clock passes them; console lines are answered at once, with their marker and prompt."""
+
+    def __init__(self, events):
+        super().__init__(url="http://fake-bench")
+        self.clock = FakeClock(self.advance)
+        self.events = sorted(events, key=lambda e: e[0])
+        self.lines = []
+        self.cursor = 1000
+        self.device = {"up": True, "endpoint": False, "dump": False, "click": "on"}
+        self.sent = []
+        self.receivers = {"stream": FakeReceiver(), "dump": FakeReceiver()}
+
+    def log(self, text, at=None, marker=False):
+        self.cursor += 1
+        stamp = datetime.datetime.fromtimestamp(EPOCH + (self.clock.now if at is None else at), datetime.timezone.utc)
+        line = {"cursor": self.cursor, "time": stamp.isoformat(timespec="milliseconds").replace("+00:00", "Z"), "text": text}
+        if marker:
+            line["marker"] = True
+        self.lines.append(line)
+        return line
+
+    def advance(self, now):
+        while self.events and self.events[0][0] <= now:
+            at, kind, payload = self.events.pop(0)
+            if kind == "line":
+                self.log(payload, at)
+                if BOOT_BANNER in payload:
+                    self.device.update(up=False, endpoint=False, dump=False, click="on")
+                elif STARTUP_COMPLETE in payload:
+                    self.device["up"] = True
+            elif self.device["endpoint" if kind == "stream" else "dump"]:
+                self.receivers[kind].datagrams.append((at, payload))
+
+    def reply(self, line):
+        words, device = line.split(), self.device
+        if not device["up"]:
+            return ["The device has not started yet; it starts once the network is up"]
+        if words == ["state"]:
+            return [json.dumps({"recording": False, "audio_config": {}})]
+        if words[:2] == ["endpoint", "add"]:
+            device["endpoint"] = True
+            return [words[2]]
+        if words[:2] == ["endpoint", "remove"]:
+            device["endpoint"] = False
+            return ["No endpoints"]
+        if words == ["dump", "off"]:
+            device["dump"] = False
+            return ["Not dumping"]
+        if words[0] == "dump":
+            device["dump"] = True
+            return [f"Dumping to {words[1]}", "Not recording: the AFE runs, and the dump sends, once recording is on"]
+        if words[0] == "click":
+            if len(words) > 1:
+                device["click"] = words[1]
+            return [f"The click blanker is {device['click']}"]
+        return ["Unknown command; help lists them"]
+
+    def _call(self, method, path, body=None, params=None, timeout=60):
+        if path == "/status":
+            return {"log": {"cursor": self.cursor}}
+        if path == "/console":
+            self.sent.append(body["line"])
+            marker = self.log(f"console: {body['line']}", marker=True)
+            self.last_cursor = marker["cursor"]
+            for text in self.reply(body["line"]):
+                self.log(text)
+            self.log(PROMPT)
+            return {"cursor": marker["cursor"]}
+        if path == "/log":
+            since = int(params.get("since") or 0)
+            after = [l for l in self.lines if l["cursor"] > since]
+            if "wait" in params:
+                for i, l in enumerate(after):
+                    if not l.get("marker") and re.search(params["wait"], l["text"]):
+                        return {"lines": after[: i + 1], "match": l, "cursor": l["cursor"]}
+                raise ConsoleError("GET /log: 504 timed_out")
+            batch = after[: int(params.get("limit", 500))]
+            return {"lines": batch, "cursor": batch[-1]["cursor"] if batch else since, "truncated": False}
+        raise ConsoleError(f"{method} {path}: 404 not_found")
+
+
+def _speech(rng, n):
+    """Speech's stand-in: 150-700 Hz noise at SPEECH_DBFS RMS, steady from its first sample."""
+    import scipy.signal as sps
+
+    sos = sps.butter(4, (150, 700), btype="bandpass", fs=RATE, output="sos")
+    x = sps.sosfilt(sos, rng.standard_normal(n + RATE))[RATE:]
+    return x * FS * 10 ** (SPEECH_DBFS / 20) / math.sqrt(float(np.mean(np.square(x))))
+
+
+def _session_audio(rng, seconds, blanked, click):
+    """A recording's mic (dump-in) and stream, alike: the room, the speech, and with `click` the
+    release's click, unless blanked."""
+    n = int(seconds * RATE)
+    t = np.arange(n) / RATE
+    gate = np.zeros(n)
+    for lo, hi in SPEECH_SPANS:
+        gate[int(lo * RATE) : int(hi * RATE)] = 1
+    mic = rng.standard_normal(n) * FS * 10 ** (ROOM_DBFS / 20) + gate * _speech(rng, n)
+    if click:
+        mic += _pop(t, RELEASE_FRAME / RATE)
+    mic = np.clip(np.round(mic), -32768, 32767).astype(np.int16)
+    if blanked:
+        mic[RELEASE_FRAME + BLANK_SPAN[0] : RELEASE_FRAME + BLANK_SPAN[1]] = 0
+    return mic, mic.copy()
+
+
+def _recording_events(at, mic, stream, dump):
+    """A recording's datagrams, as the device sends them: the stream from counter 0, 512 frames each;
+    the dump's input in two datagrams per chunk and its output in one, on `dump`'s running counters."""
+    events = []
+    reference = np.zeros(len(mic), np.int16)
+    for j in range(len(stream) // CHUNK):
+        arrival = at + 0.1 + (j + 1) * CHUNK / RATE
+        lo, hi = j * CHUNK, (j + 1) * CHUNK
+        events.append((arrival, "stream", j.to_bytes(4, "big") + stream[lo:hi].astype("<i2").tobytes()))
+        inp = np.stack([mic[lo:hi], reference[lo:hi]], axis=1)
+        for a in (0, 364):
+            b = min(CHUNK, a + 364)
+            header = capture.DUMP_HEADER.pack(capture.DUMP_MAGIC, dump["sequence"], dump["frame"] + lo + a, 0, 2, 0)
+            dump["sequence"] += 1
+            events.append((arrival + 0.001, "dump", header + inp[a:b].astype("<i2").tobytes()))
+        header = capture.DUMP_HEADER.pack(capture.DUMP_MAGIC, dump["sequence"], dump["frame"] + lo, 1, 1, 0)
+        dump["sequence"] += 1
+        events.append((arrival + 0.002, "dump", header + stream[lo:hi].astype("<i2").tobytes()))
+    dump["frame"] += len(stream) // CHUNK * CHUNK
+    return events
+
+
+def _call_lines(at, seconds, blanked):
+    def line(offset, text):
+        return (at + offset, f"I ({int((at + offset) * 1000)}) I2SRecordingDevice: {text}")
+
+    def released(frame, held, how):
+        return f"Button released at frame {frame} of the recording, held {held} ms: {how}"
+
+    opening = f"blanked frames {RELEASE_FRAME + BLANK_SPAN[0]}-{RELEASE_FRAME + BLANK_SPAN[1]}" if blanked else "not blanked (blanking off)"
+
+    lines = [
+        line(0, "Starting recorder"),
+        line(0.01, "Recording starts at mic frame 80000; the block ended 350 us before its read returned"),
+        line(0.1, "Dropped the first 38 ms of the AFE's output, made from before this recording"),
+    ]
+    if seconds >= CALL_MIN_S:
+        lines += [
+            line(RELEASE_FRAME / RATE + 0.04, f"{released(RELEASE_FRAME, RELEASE_HELD_MS, opening)}, peak {RELEASE_PEAK} dBFS"),
+            (at + 2.0, f"E ({int((at + 2) * 1000)}) I2SRecordingDevice: Starting recorder while device is still recording"),
+            line(HANG_PRESS / RATE + 0.04, f"Button pressed at frame {HANG_PRESS} of the recording: not blanked, peak -18 dBFS"),
+            line(HANG_RELEASE / RATE + 0.04, f"{released(HANG_RELEASE, 120, 'not blanked (short press)')}, peak -17 dBFS"),
+        ]
+    # The prompt shares the line, as a console reply leaves it.
+    lines += [(at + seconds, f"{PROMPT}I ({int((at + seconds) * 1000)}) I2SRecordingDevice: Stopping recorder")]
+    return [(t, "line", text) for t, text in lines]
+
+
+def make_session_events(seed=5):
+    """The plan's events, and per call its planted mic and stream."""
+    rng = np.random.default_rng(seed)
+    events, planted = [], []
+    dump = {"sequence": 0, "frame": 0}
+    for at, kind, click in SESSION_PLAN:
+        if kind == "boot":
+            events += [
+                (at, "line", "ESP-ROM:esp32s3-20210327"),
+                (at + 0.01, "line", "rst:0xc (RTC_SW_CPU_RST),boot:0x8 (SPI_FAST_FLASH_BOOT)"),
+                (at + 4.0, "line", "I (3900) ApplicationBase: Startup complete"),
+            ]
+            dump = {"sequence": 0, "frame": 0}  # a boot starts the dump again
+            continue
+        seconds = CALL_S if kind == "call" else MISPRESS_S
+        mic, stream = _session_audio(rng, seconds, blanked=click == "on", click=kind == "call")
+        events += _call_lines(at, seconds, blanked=click == "on")
+        events += _recording_events(at, mic, stream, dump)
+        if kind == "call":
+            planted.append({"click": click, "mic": mic, "stream": stream})
+    return events, planted
+
+
+def selftest_session(check):
+    events, planted = make_session_events()
+    bench = FakeBench(events)
+    mic_target, dump_target = f"{FAKE_HOST}:{MIC_PORT}", f"{FAKE_HOST}:{DUMP_PORT}"
+    with tempfile.TemporaryDirectory() as tmp:
+        session_dir = Path(tmp) / "session"
+        session_dir.mkdir()
+        target = Session(bench, bench.clock.monotonic(), mic_target, dump_target, 2.0, clock=bench.clock)
+        meta = {"label": "synthetic", "kind": "onset-session", "rate": RATE}
+        follower = Follower(bench, bench.receivers, session_dir, meta, target, 2, 3600, "off", 2.0, clock=bench.clock, echo=False)
+        reason = follower.follow()
+        follower.finish(reason)
+        follower.log_file.close()
+        result = analyze_session(session_dir)
+        print(save_session(session_dir, result))
+        print()
+        saved = json.loads((session_dir / "meta.json").read_text())
+        stream_wavs = [read_wav(session_dir / f"call-{k}-stream.wav") for k in (1, 2)]
+        mic_wavs = [read_wav(session_dir / f"call-{k}-dump-in.wav") for k in (1, 2)]
+        serial_text = (session_dir / "serial.log").read_text()
+        log_text = (session_dir / "session.log").read_text()
+
+    check(reason == "2 calls", f"the session ends at its 2 calls ({reason!r})")
+    check([c["click"] for c in saved["calls"]] == ["off", "on"], f"the blanker off, then on ({[c['click'] for c in saved['calls']]})")
+    short = saved["short_recordings"]
+    check(len(short) == 1 and abs(short[0]["seconds"] - MISPRESS_S) < 0.01, f"the mis-press kept apart, not a call ({[s['seconds'] for s in short]})")
+    check(len(saved["boots"]) == 1, f"one boot ({len(saved['boots'])})")
+    host_lines = [f"endpoint add {mic_target}", f"dump {dump_target}"]
+    expected = (
+        ["state", *host_lines, "click off", "click", "click on", "click", *host_lines, "click on", "click"]
+        + ["dump off", f"endpoint remove {mic_target}", "click on"]
+    )
+    check(bench.sent == expected, f"the console: set up, flipped after call 1 only, set up again after the boot, torn down ({bench.sent})")
+    for k, (want, stream, mic) in enumerate(zip(planted, stream_wavs, mic_wavs), 1):
+        check(stream is not None and np.array_equal(stream, want["stream"]), f"call {k}: the stream as sent, whole")
+        check(mic is not None and np.array_equal(mic[:, 0], want["mic"]), f"call {k}: the dump's mic as sent, whole")
+    check("Button released at frame 9600" in serial_text and "Startup complete" in serial_text, "serial.log has the session's lines")
+    check("mis-press" in log_text and "boots" in log_text, "session.log tells the mis-press and the boot")
+
+    calls = result["calls"]
+    check(len(calls) == 2, f"2 calls analysed ({len(calls)})")
+    for e in calls:
+        k, fw = e["call"], e["firmware"]
+        blanked = e["click"] == "on"
+        r = fw["release"] or {}
+        check(
+            r.get("frame") == RELEASE_FRAME and r.get("held_ms") == RELEASE_HELD_MS and r.get("peak_dbfs") == RELEASE_PEAK,
+            f"call {k}: the release at frame {r.get('frame')}, held {r.get('held_ms')} ms, peak {r.get('peak_dbfs')} dBFS",
+        )
+        want_blank = [RELEASE_FRAME + BLANK_SPAN[0], RELEASE_FRAME + BLANK_SPAN[1]] if blanked else None
+        check(
+            r.get("blanked") == want_blank and (blanked or r.get("reason") == "blanking off"),
+            f"call {k}: {'blanked ' + str(r.get('blanked')) if blanked else 'not blanked (' + str(r.get('reason')) + ')'}",
+        )
+        hang = fw["hang_up"] or {}
+        press, back = hang.get("press") or {}, hang.get("release") or {}
+        check(
+            press.get("frame") == HANG_PRESS and back.get("frame") == HANG_RELEASE and back.get("reason") == "short press",
+            f"call {k}: the hang-up's press and release, not blanked (short press)",
+        )
+        check(fw["dropped_ms"] == 38 and fw["recording_starts"] == {"mic_frame": 80000, "lateness_us": 350}, f"call {k}: the recording's start lines")
+        s, i = e["signals"]["stream"], e["signals"]["in"]
+        click_dbfs = to_dbfs(POP_PEAK)
+        if blanked:
+            check(
+                s["release"]["stands_out_db"] < 6 and s["release"]["window_peak_dbfs"] < -15,
+                f"call {k}: the stream's release window {s['release']['window_peak_dbfs']} dBFS, "
+                f"{s['release']['stands_out_db']} dB over its surroundings: blanked",
+            )
+            check(not any(p["near_release"] for p in s["pops"]), f"call {k}: no stream pop at the release ({s['pops']})")
+        else:
+            check(
+                abs(s["release"]["window_peak_dbfs"] - click_dbfs) < 1 and s["release"]["stands_out_db"] > 15,
+                f"call {k}: the stream's release window {s['release']['window_peak_dbfs']} dBFS (click {click_dbfs:.1f}), "
+                f"{s['release']['stands_out_db']} dB over its surroundings",
+            )
+            near = [p for p in s["pops"] if p["near_release"]]
+            check(len(near) == 1 and near[0]["ring_1_2k_share"] > 0.9, f"call {k}: one stream pop at the release, ringing at 1-2 kHz ({s['pops']})")
+            check(
+                s["release"]["window_1_2k_share"] > 0.1 > calls[1]["signals"]["stream"]["release"]["window_1_2k_share"],
+                f"call {k}: the window's 1-2 kHz share {s['release']['window_1_2k_share']}, "
+                f"blanked {calls[1]['signals']['stream']['release']['window_1_2k_share']}",
+            )
+        if blanked:
+            check(
+                i["release"]["window_peak_dbfs"] < -15 and not any(p["near_release"] for p in i["pops"]),
+                f"call {k}: dump-in, after the blanker, blanked too: {i['release']['window_peak_dbfs']} dBFS",
+            )
+        else:
+            check(
+                abs(i["release"]["window_peak_dbfs"] - click_dbfs) < 1 and any(p["near_release"] for p in i["pops"]),
+                f"call {k}: the click's level before the AFE, in dump-in: {i['release']['window_peak_dbfs']} dBFS",
+            )
+        for name, m in (("stream", s), ("in", i)):
+            check(abs(m["floor_dbfs"] - ROOM_DBFS) < 1, f"call {k} {name}: the room floor {m['floor_dbfs']} dBFS (planted {ROOM_DBFS})")
+            check(m["speech_ms"] == 0, f"call {k} {name}: speech from {m['speech_ms']} ms (planted 0)")
+            head = m["head_10ms_dbfs"]
+            check(
+                len(head) == 10 and all(abs(v - SPEECH_DBFS) < 6 for v in head),
+                f"call {k} {name}: the first 100 ms whole, 10 ms RMS {head} (planted {SPEECH_DBFS})",
+            )
+    by = result["by_click"]
+    check(
+        by["off"]["stream_pop_at_release"] == 1 and by["on"]["stream_pop_at_release"] == 0,
+        f"by click: a stream pop at the release with the blanker off only ({by})",
+    )
 
 
 # --- The command line ---------------------------------------------------------------------------------
@@ -1257,7 +2368,19 @@ def main():
     p.add_argument("dirs", nargs="+")
     p.add_argument("--reanalyze", action="store_true", help="analyse each again rather than read analysis.json")
 
-    sub.add_parser("selftest", help="check the split and the analysis against a synthetic run")
+    p = sub.add_parser("session", help="follow real calls, detached: per call the stream, the dump and the log; the blanker alternating")
+    p.add_argument("--label", required=True, help="the session's name, in its directory")
+    p.add_argument("--calls", type=int, default=6, help=f"stop after this many calls of {CALL_MIN_S} s or more (6)")
+    p.add_argument("--max-hours", type=float, default=8.0, help="stop after this long, a call in progress given 10 minutes (8)")
+    p.add_argument("--first-click", choices=("on", "off"), default="off", help="the click blanker for the first call (off)")
+    p.add_argument("--settle", type=float, default=5.0, help="seconds after a boot's Startup complete before setting it up (5)")
+    p.add_argument("--public-host", help="the address the intercom sends to (<env-id>.home, resolved)")
+    p.add_argument("--out", default=str(RUNS_ROOT), help=f"where session directories go ({RUNS_ROOT})")
+
+    p = sub.add_parser("analyze-session", help="analyse a session directory again")
+    p.add_argument("dir")
+
+    sub.add_parser("selftest", help="check the split and the analysis against a synthetic run and session")
 
     args = parser.parse_args()
     if args.command == "run":
@@ -1273,6 +2396,12 @@ def main():
         print(save(args.dir, analyze(args.dir)))
     elif args.command == "compare":
         print(compare([load_result(d, args.reanalyze) for d in args.dirs]))
+    elif args.command == "session":
+        if args.calls < 1 or args.max_hours <= 0:
+            parser.error("--calls and --max-hours must be positive")
+        session(args)
+    elif args.command == "analyze-session":
+        print(save_session(args.dir, analyze_session(args.dir)))
     elif args.command == "selftest":
         sys.exit(0 if selftest() else 1)
 

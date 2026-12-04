@@ -164,6 +164,79 @@ as dump-in's do.
 from later ones; `[n/m]` where only n of the m recordings have one. `analysis.json` also has each
 signal's 5 ms envelope over the first 1.5 s.
 
+## Real calls: `onset session`
+
+A call's stream carries a pop of about 3 ms, 0.24–0.89 s in, that may be the button's release;
+the firmware's click blanker is to remove it. `session` records real ChatGPT calls on the bench
+intercom with the blanker off and on in turn, and `analyze-session` measures each call at the
+release the firmware logs, so it shows whether the pop sits at the release, whether the blanker
+removes it, and whether the speech at the call's start comes through whole. It plays nothing and
+starts no recording: IntercomServer starts and stops each call's recording over MQTT.
+
+```sh
+$PY tools/echo-test/onset.py session --label blanker [--calls 6] [--max-hours 8] [--first-click off]
+$PY tools/echo-test/onset.py analyze-session /work/scratch/onset-runs/<dir>
+```
+
+It waits for the operator's calls, for hours if need be, so it runs detached and asks nothing. It
+stops itself at `--max-hours`, and `timeout` is the backstop:
+
+```sh
+cd /work/Intercom && nohup setsid timeout -k 60 8.5h /work/scratch/echo-venv/bin/python \
+    tools/echo-test/onset.py session --label blanker \
+    > /work/scratch/onset-runs/blanker.out 2>&1 < /dev/null &
+tail -f /work/scratch/onset-runs/*-blanker/session.log
+```
+
+`session` needs the `click` console command, and keeps UDP 5101 and 5102 bound throughout, so
+`run`, `listen` and the echo test cannot have them meanwhile. It sends `state`,
+`endpoint add <host>:5101`, `dump <host>:5102` and `click <--first-click>` (off), reading `click`
+back after each change. Then it reads the bench's serial log every 0.5 s for I2SRecordingDevice's
+`Starting recorder` and `Stopping recorder`, and each recording between the two is a call. A
+call's window runs from 1 s before its start line's bench time until the datagrams have stopped
+for 1 s after its stop line (10 s at most). In it the stream is placed by its counter from 0 and
+the dump by frame index, as in `run`. A recording under 1.5 s is a mis-press: `session.log` and
+`meta.json` have it, but it does not count. After each call the blanker flips, so the calls
+alternate; a mis-press leaves it as it was.
+
+A boot (the ROM's banner) ends the call in progress. `Startup complete` and `--settle` seconds
+(5) later, the session sets the endpoint, the dump and the blanker again. A bench that stops
+answering, or a console line the device refuses, is tried again until it works. The session ends
+after `--calls` calls (6) or `--max-hours` (8; a call in progress gets 10 more minutes), or on
+SIGTERM or Ctrl-C. However it ends, it saves the call in progress and sends `dump off`,
+`endpoint remove` and `click on`.
+
+Each call is written when it ends, to `/work/scratch/onset-runs/<UTC time>-<label>/`:
+`call-k-stream.wav`, `call-k-dump-in.wav` (mic, reference), `call-k-dump-out.wav`,
+`call-k-serial.log` (the device's lines from 10 s before its start), and its entry in `meta.json`:
+times, log cursors, the blanker's state, packet counts and the firmware's lines, parsed.
+`serial.log` has every line the session read, `session.log` what it did, and
+`session-analysis.json` the analysis, which runs after each call and at the end.
+
+The table has a row per call. A cell `a/b` is the stream and the AFE's input mic (dump-in). The
+blanker works before the AFE and the dump's input, so with the blanker off dump-in has the click's
+level before the AFE, and with it on both are blanked. Frames count from the recording's first
+frame, the stream's first sample, as the firmware logs them (`main/ClickBlanker.h`).
+
+- **click**: the blanker's state in the call.
+- **rel ms**, **held**, **blank**, **fw P**: the release that opened the call (the first
+  `Button released` before any press) as the firmware logs it: its time, how long the button was
+  held, whether it was blanked, and its peak.
+- **win dBFS**: the peak from 10 ms before the release to 60 ms after it. **1-2k%**: that
+  window's energy at 1–2 kHz, where the pop rings. **around**: the peak of the ±300 ms around the
+  release, outside the window. A release that stands out of the speech around it is the pop.
+- **pops s**: the pops of the first 2 s, found as `analyze` finds them; `*` marks one within
+  60 ms of the release.
+- **step dBFS**, **onset ms**: the thump's numbers, as in `analyze`.
+- **floor**: the median 32 ms RMS of the call's quietest second. **speech ms**: where the 10 ms
+  RMS first rises 15 dB above it.
+- **drop**: what the firmware's `Dropped the first N ms` line says.
+
+Under the table, each call's first 100 ms as 10 ms RMS follows; speech that comes through whole is
+level from the first one. Each call's hang-up press and release follow too, as logged. Last, per
+blanker state: in how many calls the stream has a pop at the release, and the median of the
+window's peak over its surroundings.
+
 ## Network
 
 - **Out**: the far-end stream to the intercom's UDP 11106, as IntercomServer sends it: 20 ms

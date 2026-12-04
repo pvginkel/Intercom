@@ -3,6 +3,7 @@
 #include <atomic>
 
 #include "driver/gpio.h"
+#include "freertos/FreeRTOS.h"
 
 // A burst of the push button's edges: its first edge, and the edges that each follow the one before
 // within ButtonEdges::BOUNCE_US, which are the contacts bouncing.
@@ -27,10 +28,11 @@ struct ButtonBurst {
 // microphone while it is: the release clicks before its contact opens, and the blanker can only blank
 // what has not gone to the AFE yet.
 //
-// The interrupt is the only writer and one task the only reader, and neither waits for the other: the
-// interrupt writes each burst into a ring of slots, each under a sequence lock of its own, and then
-// publishes its sequence number. A reader that falls more than the ring behind loses the oldest
-// bursts, and is told how many.
+// The interrupt is the writer and one task the only reader, and the reader never waits for the
+// interrupt: the interrupt writes each burst into a ring of slots, each under a sequence lock of its
+// own, and then publishes its sequence number. A reader that falls more than the ring behind loses
+// the oldest bursts, and is told how many. The bench's console simulates edges too (simulate()), as a
+// second writer, which a spinlock keeps from the interrupt.
 //
 // The object lives in internal RAM: the interrupt runs during flash writes too.
 class ButtonEdges {
@@ -57,10 +59,10 @@ private:
 
     gpio_num_t _pin{GPIO_NUM_NC};
     Slot _slots[SLOTS];
-    // The last burst written whole, which is the interrupt's count too.
+    // The last burst written whole, which is the writers' count too.
     std::atomic<uint32_t> _published{};
-    // The interrupt's own: the time of the last edge, and that of the press the button is in, 0 while
-    // it is released.
+    // The writers' own: the time of the last edge, and that of the press the button is in, 0 while it
+    // is released.
     int64_t _last_edge_time{};
     int64_t _press_time{};
     // The level the interrupt read at the last edge, pressed being low: after a burst, where the pin
@@ -68,6 +70,8 @@ private:
     // so that a reader that sees the button up has the burst that released it. A bool is lock-free, so
     // its atomic loads and stores are inline instructions, which the interrupt can run from IRAM.
     std::atomic<bool> _down{};
+    // Between the interrupt and simulate(), the writers.
+    portMUX_TYPE _writer = portMUX_INITIALIZER_UNLOCKED;
 
 public:
     // From the task that configured the pin as an input: interrupts on each edge of the pin from here
@@ -83,8 +87,13 @@ public:
     // answers false, read() has the burst of the release.
     bool is_down() const { return _down.load(std::memory_order_acquire); }
 
+    // From a task, for the bench: an edge to `down`, as if the pin had gone there now, which the click
+    // blanker takes as the button's. Controls polls the pin itself, so it starts no call. The console's
+    // `button`.
+    void simulate(bool down);
+
 private:
     esp_err_t install_isr();
     static void isr(void* arg);
-    void on_edge();
+    void on_edge(int64_t now, bool down);
 };

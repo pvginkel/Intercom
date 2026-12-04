@@ -57,6 +57,10 @@ public:
         // (ClickBlanker), at runtime only, not saved. It needs no started device.
         std::function<void(bool on)> set_click_blanking;
         std::function<bool()> is_click_blanking;
+
+        // On the console's task: an edge of the push button, for the click blanker only (ButtonEdges::
+        // simulate()).
+        std::function<void(bool down)> simulate_button;
     };
 
 private:
@@ -95,4 +99,5 @@ private:
     int dump_command(int argc, char** argv);
     int afe_command(int argc, char** argv);
     int click_command(int argc, char** argv);
+    int button_command(int argc, char** argv);
 };

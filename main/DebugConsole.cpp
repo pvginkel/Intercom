@@ -200,6 +200,15 @@ esp_err_t DebugConsole::setup() {
             .func_w_context = call_command<&DebugConsole::click_command>,
             .context = this,
         },
+        {
+            .command = "button",
+            .help = "For the bench: an edge of the push button, down or up now, as the click blanker takes it. "
+                    "Controls reads the pin itself, so it sees no press and starts no call. A ChatGPT call's "
+                    "start is 'button down', 'recording on', then 'button up' while it records",
+            .hint = "down|up",
+            .func_w_context = call_command<&DebugConsole::button_command>,
+            .context = this,
+        },
     };
 
     for (const auto& command : commands) {
@@ -826,6 +835,17 @@ int DebugConsole::click_command(int argc, char** argv) {
     }
 
     printf("%s\n", _handlers.is_click_blanking() ? "on" : "off");
+
+    return 0;
+}
+
+int DebugConsole::button_command(int argc, char** argv) {
+    if (argc != 2 || (strcmp(argv[1], "down") != 0 && strcmp(argv[1], "up") != 0)) {
+        printf("Usage: button down|up\n");
+        return 1;
+    }
+
+    _handlers.simulate_button(strcmp(argv[1], "down") == 0);
 
     return 0;
 }

@@ -109,6 +109,12 @@ void Application::do_begin() {
                 _device.get_recording_device().set_click_blanking(on);
             },
         .is_click_blanking = [this]() { return _device.get_recording_device().is_click_blanking(); },
+        .simulate_button =
+            [this](bool down) {
+                ESP_LOGI(TAG, "Simulating the button going %s from the console", down ? "down" : "up");
+
+                _controls.get_button_edges().simulate(down);
+            },
     });
 
     _controls.begin();

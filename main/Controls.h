@@ -32,6 +32,7 @@ public:
     void set_enabled(bool enabled) { _enabled = enabled; }
     // From begin() on, whether the controls are enabled or not.
     const ButtonEdges& get_button_edges() const { return _button_edges; }
+    ButtonEdges& get_button_edges() { return _button_edges; }
 
     void set_red_led(LedAction* action);
     void set_red_runner(LedRunner* runner);

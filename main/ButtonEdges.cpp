@@ -80,18 +80,28 @@ bool ButtonEdges::read(uint32_t& sequence, ButtonBurst& burst, uint32_t& lost) c
     }
 }
 
-void IRAM_ATTR ButtonEdges::isr(void* arg) { ((ButtonEdges*)arg)->on_edge(); }
+void ButtonEdges::simulate(bool down) {
+    taskENTER_CRITICAL(&_writer);
+    on_edge(esp_timer_get_time(), down);
+    taskEXIT_CRITICAL(&_writer);
+}
 
 // In the GPIO interrupt, which runs during flash writes too: it calls only what is in IRAM or inline.
-void IRAM_ATTR ButtonEdges::on_edge() {
-    const auto now = esp_timer_get_time();
+void IRAM_ATTR ButtonEdges::isr(void* arg) {
+    auto& edges = *(ButtonEdges*)arg;
+
+    taskENTER_CRITICAL_ISR(&edges._writer);
+    // Each edge's interrupt reads the level, so the last one of a burst reads where the pin settled.
+    // gpio_get_level() is in flash.
+    edges.on_edge(esp_timer_get_time(), gpio_ll_get_level(&GPIO, edges._pin) == 0);
+    taskEXIT_CRITICAL_ISR(&edges._writer);
+}
+
+void IRAM_ATTR ButtonEdges::on_edge(int64_t now, bool down) {
     const auto previous = _last_edge_time;
     _last_edge_time = now;
 
-    // Each edge's interrupt reads the level, so the last one of a burst reads where the pin settled.
-    // gpio_get_level() is in flash.
     const bool was_down = _down.load(std::memory_order_relaxed);
-    const bool down = gpio_ll_get_level(&GPIO, _pin) == 0;
 
     // A bounce: its burst was published at its first edge.
     if (previous && now - previous < BOUNCE_US) {
@@ -115,7 +125,7 @@ void IRAM_ATTR ButtonEdges::on_edge() {
         _press_time = 0;
     }
 
-    // The interrupt is the only writer, so it counts with what it published.
+    // Under the writers' lock, so it counts with what was published.
     const auto sequence = _published.load(std::memory_order_relaxed) + 1;
     auto& slot = _slots[sequence % SLOTS];
 

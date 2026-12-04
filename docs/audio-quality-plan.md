@@ -31,12 +31,11 @@ of a call (W12).** ICOM-7 tracks it.
 **Handover.** For a new session, the state in one place:
 - **The start of a call is fixed on the bench (W12), unreleased.** The thump (the mic woke up
   at every call: `de688b5`), the stale 38 ms opening (the AFE's delay: `dbfe9e6`) and the
-  button's click (`ad9f542`, `00dcba3`, `cc6b389`). Round 3 of real calls on `cc6b389` is to
-  come. Release: pending the bench OTA check and the push.
-- **Unpushed on local `main`:** `f560133` to `cc6b389`, W12's five firmware commits and the
-  harness's two (`tools/echo-test/onset.py`). esp-libs is even with `origin/main`.
-- **The bench:** intercom_6 (v2) runs `00dcba3` (round 2's build); `cc6b389` goes on it for
-  round 3 once its USB port is back (it dropped off at 19:22 UTC). OTA is off for it in IoT
+  button's click (`ad9f542`, `00dcba3`, `cc6b389`, `dc75e9b`). Round 4 of real calls on
+  `dc75e9b` is to come. Release: pending the bench OTA check and the push.
+- **Unpushed on local `main`:** `f560133` onwards: W12's firmware commits, the harness's two
+  (`tools/echo-test/onset.py`) and the docs. esp-libs is even with `origin/main`.
+- **The bench:** intercom_6 (v2) runs `dc75e9b`, for round 4. OTA is off for it in IoT
   Support. In NVS: `microphone_gain_bits` 3, volume 0.8, `volume_scale_high` −14.6, and the
   notch off since Calibrate (next steps, item 3). It has the new partition table (W9).
 - **Left open from the start of a call (W12):** the hang-up press clips the mic too (ICOM-9);
@@ -52,7 +51,7 @@ of a call (W12).** ICOM-7 tracks it.
   it (core dump, reboot). A boot should retry instead.
 - **The environment holds the `iotsupport-agent` secret** (`295d26d`), for Enable OTA on the
   bench.
-- **Next:** round 3 of W12's calls on `cc6b389`, then the bench OTA check and the push (W12).
+- **Next:** round 4 of W12's calls on `dc75e9b`, then the bench OTA check and the push (W12).
   After that ICOM-9 (the hang-up click), then W5.2 or ICOM-6.
   The other open items are in ICOM-7.
 
@@ -133,7 +132,7 @@ Next, in this order:
      outside the 150–350 Hz search window, and the operator ruled the window stays as it is.
 
    - **Parked (operator, 2026-11-29):** a louder sweep that finds where a unit starts to rattle.
-4. **W12, the start of a call:** round 3 of real calls on `cc6b389`, then the bench OTA check
+4. **W12, the start of a call:** round 4 of real calls on `dc75e9b`, then the bench OTA check
    (CLAUDE.md) and the push, on the operator's go.
 5. ICOM-9, the hang-up press's click (W12).
 6. W5.2 (ducking while the canceller is fresh), with the harness's `--fresh`, or ICOM-6.
@@ -656,7 +655,7 @@ To do:
 
 ### W12 Start of call: the thump, the stale opening and the button's click (ICOM-7)
 
-**Fixed on the bench (2026-12-04); round 3 of real calls and the release to come.** Measured on
+**Fixed on the bench (2026-12-04); round 4 of real calls and the release to come.** Measured on
 intercom_6 (v2) with `tools/echo-test/onset.py` (`f560133`, `c0f2d0a`; the harness README says
 how to run it): `run` switches recording on and off from the console and captures each
 recording's stream, AFE dump and serial log; `analyze` measures each one's first 1.5 s;
@@ -750,7 +749,26 @@ firmware logging each button edge's frame:
   it. Offline on the 12 calls: 12 of 12 found, and 1 hit on 106 speech windows without a
   button. The stream runs up to 128 ms late while the button is held, and catches up at the
   release.
-- Round 3 (cc6b389): pending.
+- **Round 3** (5 calls on `cc6b389`; a sixth press fell during the flash): the pre-click found
+  and blanked in the 2 calls where it was loud (−7 and −20 dBFS, 36 and 40 dB over the window);
+  in the other 3 the window's largest bucket was −25 to −56 dBFS, 5–20 dB over, and left no pop.
+  But in all 5 the release's blanking stopped at the end of the edge's block, 12–24 ms after the
+  edge instead of 35, and in 1 of 5 the main click came 31 ms after the edge, past it: a pop at
+  0.34 s, −0.6 dBFS. Cause: at the release the read task processed its 4 held blocks and the one
+  just read at once. A block takes some 20 ms to process (the AFE's feed, mostly; up to 33 ms in
+  the first recording after a boot), so the five took longer than the channel's default queue of
+  6 DMA buffers, 96 ms, holds, and it overflowed: 32 buffers of 16 ms over the round, mic lost.
+  The time base counts them, so the next block started past the window's end.
+- **Fix (`dc75e9b`):** after a release the read task catches up 2 held blocks a read, and the
+  queue has 12 buffers, 192 ms (6 KB more internal RAM; 75 KB were free). A line at each
+  recording's end gives the blocks' processing times and the overflows. Shown with the console's
+  new `button down|up` (`288afae`), which simulates the button's edges for the blanker only:
+  `button down`, `recording on`, `button up` 0.25–0.9 s later, then a hang-up press and
+  `recording off`. Before the fix: 3 overflows in each of 12 recordings, and the blanking cut
+  short in 5. After it: 0 overflows and all 640 frames blanked in 18 of 18, half of them right
+  after a reset (the worst case), with and without the dump. The mic-only `onset.py run` after
+  a reset is unchanged: first 100 ms at −59 to −101 dBFS, stale opening 0 ms, no pops.
+- Round 4 (`dc75e9b`): pending.
 
 **Speech at the call's open.** The operator talked as the green light came on. Speech starts
 170–430 ms into the stream, the stream's speech onset within 0–30 ms of the mic's, with no
@@ -769,7 +787,7 @@ Release: pending the bench OTA check and the push.
 ## Needs the operator
 
 - An OK for each audio session on the bench (W8's DMA, W5.2): the speaker plays.
-- W12: round 3's calls on the bench, and the go for the push after the bench OTA check.
+- W12: round 4's calls on the bench.
 - W7: the rulings the voice-assistant project puts to them.
 
 Settled 2026-11-29: the notch shipped in `676abb5`, on by default, and a test mode tunes it
@@ -813,4 +831,6 @@ project's environments share, and is pushed from here.
   drop now takes (`dbfe9e6`). The pop was the push button's release, 0.2–0.9 s into the stream:
   two rounds of the operator's real calls (`onset.py session`, `c0f2d0a`) proved it, and the
   mic is blanked around the release (`ad9f542`, `00dcba3`) and its pre-click (`cc6b389`). Round
-  3 on `cc6b389`, the bench OTA check and the push are to come. The hang-up click is ICOM-9.
+  3 showed the catch-up after a release overflowing the mic's DMA queue and cutting the blanking
+  short; it catches up 2 blocks a read into a 192 ms queue now (`dc75e9b`). Round 4 on
+  `dc75e9b`, the bench OTA check and the push are to come. The hang-up click is ICOM-9.

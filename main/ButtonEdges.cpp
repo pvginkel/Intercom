@@ -12,7 +12,18 @@ esp_err_t ButtonEdges::begin(gpio_num_t pin) {
     // Where the first burst starts from; the button is released at boot but for a finger on it.
     _down = gpio_get_level(pin) == 0;
 
-    ESP_RETURN_ON_ERROR(gpio_set_intr_type(pin, GPIO_INTR_ANYEDGE), TAG, "Cannot interrupt on the button's edges");
+    const auto err = install_isr();
+    // Without the interrupt the level would stay as read here, and with a finger on the button at boot
+    // the read task would hold back the microphone for good.
+    if (err != ESP_OK) {
+        _down = false;
+    }
+
+    return err;
+}
+
+esp_err_t ButtonEdges::install_isr() {
+    ESP_RETURN_ON_ERROR(gpio_set_intr_type(_pin, GPIO_INTR_ANYEDGE), TAG, "Cannot interrupt on the button's edges");
 
     // In IRAM, so that an edge during a flash write, as of NVS, is timed when it comes and not once the
     // write is done. Every handler of the service must be in IRAM then, and this is the only one. Another
@@ -23,7 +34,7 @@ esp_err_t ButtonEdges::begin(gpio_num_t pin) {
         return err;
     }
 
-    return gpio_isr_handler_add(pin, isr, this);
+    return gpio_isr_handler_add(_pin, isr, this);
 }
 
 bool ButtonEdges::read(uint32_t& sequence, ButtonBurst& burst, uint32_t& lost) const {
@@ -79,10 +90,12 @@ void IRAM_ATTR ButtonEdges::on_edge() {
 
     // Each edge's interrupt reads the level, so the last one of a burst reads where the pin settled.
     // gpio_get_level() is in flash.
-    const bool was_down = _down;
-    _down = gpio_ll_get_level(&GPIO, _pin) == 0;
+    const bool was_down = _down.load(std::memory_order_relaxed);
+    const bool down = gpio_ll_get_level(&GPIO, _pin) == 0;
 
+    // A bounce: its burst was published at its first edge.
     if (previous && now - previous < BOUNCE_US) {
+        _down.store(down, std::memory_order_release);
         return;
     }
 
@@ -115,4 +128,7 @@ void IRAM_ATTR ButtonEdges::on_edge() {
     slot.sequence.store(sequence, std::memory_order_release);
 
     _published.store(sequence, std::memory_order_release);
+
+    // After the burst is out: a reader that sees the button up from here on has its release.
+    _down.store(down, std::memory_order_release);
 }

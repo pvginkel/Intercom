@@ -1014,6 +1014,15 @@ RELEASED_LINE = re.compile(
     r"(?:blanked frames (-?\d+)-(-?\d+)|not blanked \((.*)\)), peak (\S+) dBFS"
 )
 PRESSED_LINE = re.compile(r"Button pressed at frame (-?\d+) of the recording: not blanked, peak (\S+) dBFS")
+# The line after a blanked release's, of the click its button makes before the contact opens: C is the
+# first frame of the pre-click's 1 ms bucket, A-B what was blanked, B exclusive; P is the bucket's peak
+# step in dBFS, R how far it is over the window's median bucket, whole dB. With none found, P and R are
+# the window's largest bucket's.
+PRE_CLICK_LINE = re.compile(
+    r"Button release's pre-click at frame (-?\d+) of the recording: blanked frames (-?\d+)-(-?\d+), "
+    r"peak (\S+) dBFS, (\S+) dB over the window"
+)
+NO_PRE_CLICK_LINE = re.compile(r"Button release's pre-click: none found, the window's peak (\S+) dBFS, (\S+) dB over its median")
 # DebugConsole's answers when the app cannot take a command now.
 CONSOLE_REFUSED = re.compile(r"has not started yet|queue is full|did not answer within|The console failed")
 CLICK_WORD = re.compile(r"\b(on|off)\b", re.IGNORECASE)
@@ -1050,10 +1059,26 @@ def parse_call_lines(lines, start_cursor):
     """The firmware's lines of one recording, from its Starting recorder on: where it started, what was
     dropped, and the button's presses and releases. The release that opens the call is the first one
     before any press (the long press started the recording, so its press came before); the presses
-    and releases after it are the hang-up's."""
+    and releases after it are the hang-up's. A pre-click's line goes with the release before it, and
+    the call's `pre_click` is the opening release's: None without a line, as with the blanker off."""
     own = [l for l in lines or [] if not l.get("marker") and l["cursor"] >= start_cursor]
-    result = {"recording_starts": None, "dropped_ms": None, "release": None, "hang_up": None, "buttons": [], "warnings": [], "boot": False}
+    result = {
+        "recording_starts": None,
+        "dropped_ms": None,
+        "release": None,
+        "pre_click": None,
+        "hang_up": None,
+        "buttons": [],
+        "warnings": [],
+        "boot": False,
+    }
     dropped = []
+
+    def pre_click(record):
+        last = result["buttons"][-1] if result["buttons"] else None
+        if last and last["kind"] == "release":
+            last["pre_click"] = record
+
     for line in own:
         text = line["text"]
         if text.startswith(PROMPT):
@@ -1082,6 +1107,20 @@ def parse_call_lines(lines, start_cursor):
             result["buttons"].append(
                 {"kind": "press", "frame": frame, "ms": round(frame * 1000 / RATE, 1), "peak_dbfs": parse_peak(m.group(2)), "cursor": line["cursor"]}
             )
+        elif m := PRE_CLICK_LINE.search(text):
+            frame = int(m.group(1))
+            pre_click(
+                {
+                    "found": True,
+                    "frame": frame,
+                    "ms": round(frame * 1000 / RATE, 1),
+                    "blanked": [int(m.group(2)), int(m.group(3))],
+                    "peak_dbfs": parse_peak(m.group(4)),
+                    "over_db": parse_peak(m.group(5)),
+                }
+            )
+        elif m := NO_PRE_CLICK_LINE.search(text):
+            pre_click({"found": False, "peak_dbfs": parse_peak(m.group(1)), "over_db": parse_peak(m.group(2))})
         elif BOOT_BANNER in text:
             result["boot"] = True
         if WARNING_LINE.match(text):
@@ -1090,6 +1129,7 @@ def parse_call_lines(lines, start_cursor):
     buttons = result["buttons"]
     first_press = next((i for i, b in enumerate(buttons) if b["kind"] == "press"), len(buttons))
     result["release"] = next((b for b in buttons[:first_press] if b["kind"] == "release"), None)
+    result["pre_click"] = (result["release"] or {}).get("pre_click")
     presses = [i for i, b in enumerate(buttons) if b["kind"] == "press"]
     if presses:
         i = presses[-1]
@@ -1708,6 +1748,10 @@ def session_table(result):
         r = (entry["firmware"] or {}).get("release")
         return "-" if not r else ("yes" if r["blanked"] else "no")
 
+    def pre_click(entry):
+        p = (entry["firmware"] or {}).get("pre_click")
+        return fmt(p["ms"], ".0f") if p and p["found"] else "-"
+
     columns = [
         ("call", lambda e: str(e["call"])),
         ("click", lambda e: e["click"] or "?"),
@@ -1716,6 +1760,7 @@ def session_table(result):
         ("held", lambda e: release(e, "held_ms", "d")),
         ("blank", blank),
         ("fw P", lambda e: release(e, "peak_dbfs", ".1f")),
+        ("pre ms", pre_click),
         ("win dBFS", lambda e: pair(e, rel("window_peak_dbfs", ".1f"))),
         ("1-2k%", lambda e: pair(e, rel("window_1_2k_share", ".0f", 100))),
         ("around", lambda e: pair(e, rel("around_peak_dbfs", ".1f"))),
@@ -2040,6 +2085,10 @@ SPEECH_SPANS = ((0.0, 1.2), (3.0, 3.6))  # 1.2-3.0 s is the room alone: the quie
 CALL_S, MISPRESS_S = 4.0, 0.8
 RELEASE_FRAME, RELEASE_HELD_MS, RELEASE_PEAK = 9600, 1350, -1
 BLANK_SPAN = (-80, 560)  # the blanker's frames around a release: 5 ms before to 35 ms after, the end exclusive
+# The pre-click's line, logged only, after a blanked release's: its bucket 30 ms before the release, its
+# peak and dB over the window, and what the blanker blanks around it, 2 ms before to 14 ms after.
+PRE_CLICK_FRAME, PRE_CLICK_PEAK, PRE_CLICK_OVER = RELEASE_FRAME - 480, -12, 31
+PRE_CLICK_SPAN = (-32, 224)
 HANG_PRESS, HANG_RELEASE = 59200, 61120  # logged only
 SESSION_PLAN = [(5.0, "call", "off"), (15.0, "mis-press", None), (20.0, "boot", None), (35.0, "call", "on")]
 
@@ -2205,6 +2254,11 @@ def _call_lines(at, seconds, blanked):
         return f"Button released at frame {frame} of the recording, held {held} ms: {how}"
 
     opening = f"blanked frames {RELEASE_FRAME + BLANK_SPAN[0]}-{RELEASE_FRAME + BLANK_SPAN[1]}" if blanked else "not blanked (blanking off)"
+    pre_click = (
+        f"Button release's pre-click at frame {PRE_CLICK_FRAME} of the recording: blanked frames "
+        f"{PRE_CLICK_FRAME + PRE_CLICK_SPAN[0]}-{PRE_CLICK_FRAME + PRE_CLICK_SPAN[1]}, peak {PRE_CLICK_PEAK} dBFS, "
+        f"{PRE_CLICK_OVER} dB over the window"
+    )
 
     lines = [
         line(0, "Starting recorder"),
@@ -2214,6 +2268,7 @@ def _call_lines(at, seconds, blanked):
     if seconds >= CALL_MIN_S:
         lines += [
             line(RELEASE_FRAME / RATE + 0.04, f"{released(RELEASE_FRAME, RELEASE_HELD_MS, opening)}, peak {RELEASE_PEAK} dBFS"),
+            *([line(RELEASE_FRAME / RATE + 0.041, pre_click)] if blanked else []),
             (at + 2.0, f"E ({int((at + 2) * 1000)}) I2SRecordingDevice: Starting recorder while device is still recording"),
             line(HANG_PRESS / RATE + 0.04, f"Button pressed at frame {HANG_PRESS} of the recording: not blanked, peak -18 dBFS"),
             line(HANG_RELEASE / RATE + 0.04, f"{released(HANG_RELEASE, 120, 'not blanked (short press)')}, peak -17 dBFS"),
@@ -2260,7 +2315,8 @@ def selftest_session(check):
         follower.finish(reason)
         follower.log_file.close()
         result = analyze_session(session_dir)
-        print(save_session(session_dir, result))
+        session_text = save_session(session_dir, result)
+        print(session_text)
         print()
         saved = json.loads((session_dir / "meta.json").read_text())
         stream_wavs = [read_wav(session_dir / f"call-{k}-stream.wav") for k in (1, 2)]
@@ -2307,6 +2363,19 @@ def selftest_session(check):
             f"call {k}: the hang-up's press and release, not blanked (short press)",
         )
         check(fw["dropped_ms"] == 38 and fw["recording_starts"] == {"mic_frame": 80000, "lateness_us": 350}, f"call {k}: the recording's start lines")
+        want_pre_click = (
+            {
+                "found": True,
+                "frame": PRE_CLICK_FRAME,
+                "ms": PRE_CLICK_FRAME * 1000 / RATE,
+                "blanked": [PRE_CLICK_FRAME + PRE_CLICK_SPAN[0], PRE_CLICK_FRAME + PRE_CLICK_SPAN[1]],
+                "peak_dbfs": PRE_CLICK_PEAK,
+                "over_db": PRE_CLICK_OVER,
+            }
+            if blanked
+            else None
+        )
+        check(fw["pre_click"] == want_pre_click, f"call {k}: the pre-click {fw['pre_click']}")
         s, i = e["signals"]["stream"], e["signals"]["in"]
         click_dbfs = to_dbfs(POP_PEAK)
         if blanked:
@@ -2351,6 +2420,31 @@ def selftest_session(check):
     check(
         by["off"]["stream_pop_at_release"] == 1 and by["on"]["stream_pop_at_release"] == 0,
         f"by click: a stream pop at the release with the blanker off only ({by})",
+    )
+    # The table's cells are right-aligned under their headers, two spaces apart.
+    table_lines = session_text.splitlines()
+    header = next((l for l in table_lines if l.startswith("call  click")), "")
+    at = header.find("pre ms")
+    cells = [l[at : at + len("pre ms")].strip() for l in table_lines if l[:4].strip() in ("1", "2")] if at >= 0 else None
+    check(
+        cells == ["-", f"{PRE_CLICK_FRAME * 1000 / RATE:.0f}"],
+        f"the table's pre ms: - with the blanker off, the pre-click's ms with it on ({cells})",
+    )
+    none_found = parse_call_lines(
+        [
+            {"cursor": 1, "text": "I (2000) I2SRecordingDevice: Starting recorder"},
+            {
+                "cursor": 2,
+                "text": "I (2640) I2SRecordingDevice: Button released at frame 9600 of the recording, held 900 ms: "
+                "blanked frames 9520-10160, peak -3 dBFS",
+            },
+            {"cursor": 3, "text": "I (2641) I2SRecordingDevice: Button release's pre-click: none found, the window's peak -41 dBFS, 12 dB over its median"},
+        ],
+        1,
+    )
+    check(
+        none_found["pre_click"] == {"found": False, "peak_dbfs": -41, "over_db": 12} and none_found["release"]["frame"] == 9600,
+        f"a pre-click line of none found parses, with its release ({none_found['pre_click']})",
     )
 
 

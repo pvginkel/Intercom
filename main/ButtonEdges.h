@@ -23,6 +23,10 @@ struct ButtonBurst {
 // at the earliest, by which time the read task has fed the click to the AFE; the interrupt has the
 // time of the edge itself. Bounce2 goes on reading the pin's level as before.
 //
+// The interrupt also keeps whether the button is down now, for the read task, which holds back the
+// microphone while it is: the release clicks before its contact opens, and the blanker can only blank
+// what has not gone to the AFE yet.
+//
 // The interrupt is the only writer and one task the only reader, and neither waits for the other: the
 // interrupt writes each burst into a ring of slots, each under a sequence lock of its own, and then
 // publishes its sequence number. A reader that falls more than the ring behind loses the oldest
@@ -60,12 +64,14 @@ private:
     int64_t _last_edge_time{};
     int64_t _press_time{};
     // The level the interrupt read at the last edge, pressed being low: after a burst, where the pin
-    // settled. begin() reads it first.
-    bool _down{};
+    // settled. begin() reads it first. The interrupt sets it after it published the burst of the edge,
+    // so that a reader that sees the button up has the burst that released it. A bool is lock-free, so
+    // its atomic loads and stores are inline instructions, which the interrupt can run from IRAM.
+    std::atomic<bool> _down{};
 
 public:
     // From the task that configured the pin as an input: interrupts on each edge of the pin from here
-    // on. A failure leaves the button without edges, which Controls does not need.
+    // on. A failure leaves the button without edges, which Controls does not need, and up for good.
     esp_err_t begin(gpio_num_t pin);
 
     // From the one reader: the burst after `sequence`, which it moves on to that burst, or false when
@@ -73,7 +79,12 @@ public:
     // `lost`.
     bool read(uint32_t& sequence, ButtonBurst& burst, uint32_t& lost) const;
 
+    // From the one reader: whether the button is down now, as the interrupt last read the pin. Once it
+    // answers false, read() has the burst of the release.
+    bool is_down() const { return _down.load(std::memory_order_acquire); }
+
 private:
+    esp_err_t install_isr();
     static void isr(void* arg);
     void on_edge();
 };

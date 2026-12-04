@@ -17,6 +17,13 @@ static constexpr TickType_t FETCH_TIMEOUT = pdMS_TO_TICKS(100);
 static constexpr uint32_t AFE_RECREATE_TIMEOUT_MS = 5000;
 // The read task feeds the AFE, which takes a significantly larger than normal stack.
 static constexpr uint32_t READ_TASK_STACK_SIZE = 8192;
+// While the button is down in a recording, the read task holds back this many of the blocks it read,
+// 128 ms, before it processes them. A release clicks before its contact opens too, 11 to 59 ms before
+// the edge the interrupt sees (ClickBlanker). With the blocks held back, the frames of at least the
+// last 128 ms before the edge are still unprocessed when the read task reads it, as long as the task
+// keeps up, and the click blanker can look for that pre-click in them and blank it before they go to
+// the AFE. The stream is that much later while the button is down.
+static constexpr size_t HOLD_BLOCKS = 4;
 
 // The time `frames` microphone frames take, in integer math: the time base counts frames from boot,
 // and a sum of rounded block durations would add up an error over the hours the channel runs.
@@ -42,6 +49,122 @@ struct I2SRecordingDevice::AfeRequest {
     esp_err_t result{ESP_ERR_TIMEOUT};
 };
 
+// A block of the microphone as read, before the gain, and its first frame on the read task's time base.
+struct I2SRecordingDevice::MicBlock {
+    int32_t* samples;
+    size_t frames;
+    uint64_t start;
+
+    uint64_t end() const { return start + frames; }
+};
+
+// The pre-AFE gain, read once per block: an MQTT audio_config and the console may change it while
+// recording (apply_audio_configuration()).
+struct I2SRecordingDevice::MicGain {
+    uint8_t bits;
+    bool auto_volume;
+    float smoothing_factor;
+
+    explicit MicGain(const I2SRecordingDevice& device)
+        // The shift in gain_sample() is undefined past 16 bits, and an MQTT audio_config may set any.
+        : bits(min<uint8_t>(device._microphone_gain_bits, 16)),
+          auto_volume(device._auto_volume_enabled),
+          smoothing_factor(device._smoothing_factor) {}
+};
+
+// What the read task keeps of a recording, which its first block resets.
+struct I2SRecordingDevice::RecordingState {
+    // The recording's first block has yet to go to the AFE.
+    bool start_pending;
+    size_t work_buffer_offset;
+    float smoothed_peak;
+    uint32_t afe_generation;
+    bool feed_buffer_synced;
+};
+
+// The blocks the read task has read and not processed yet, oldest first, in a ring of slots it allocates
+// once: while the button is down in a recording, up to HOLD_BLOCKS of them, and between recordings none.
+// The read task reads each block into the slot after them.
+class I2SRecordingDevice::HeldBlocks final : public HeldFrames {
+    // The blocks held back and the one just read.
+    static constexpr size_t SLOTS = HOLD_BLOCKS + 1;
+
+    const I2SRecordingDevice& _device;
+    const RecordingState& _recording;
+    MicBlock _slots[SLOTS]{};
+    size_t _first{};
+    size_t _count{};
+
+public:
+    // `recording` is where processing has the auto-volume's smoothing, which read() goes on from.
+    HeldBlocks(const I2SRecordingDevice& device, const RecordingState& recording, size_t block_frames)
+        : _device(device), _recording(recording) {
+        // In internal RAM, as the task's other buffers.
+        const auto samples = (int32_t*)heap_caps_malloc(SLOTS * block_frames * sizeof(int32_t), MALLOC_CAP_INTERNAL);
+        ESP_ERROR_ASSERT(samples);
+
+        for (size_t i = 0; i < SLOTS; i++) {
+            _slots[i].samples = samples + i * block_frames;
+        }
+    }
+    HeldBlocks(const HeldBlocks&) = delete;
+    HeldBlocks& operator=(const HeldBlocks&) = delete;
+    ~HeldBlocks() { heap_caps_free(_slots[0].samples); }
+
+    size_t count() const { return _count; }
+    // The slot to read the next block into: there is one while it holds fewer than SLOTS.
+    MicBlock& next() { return _slots[(_first + _count) % SLOTS]; }
+    // Holds the block read into next().
+    void push() { _count++; }
+    MicBlock& front() { return _slots[_first]; }
+    void pop() {
+        _first = (_first + 1) % SLOTS;
+        _count--;
+    }
+
+    // While it holds a block.
+    int64_t first() const override { return (int64_t)_slots[_first].start; }
+
+    void read(int64_t from, int64_t to, int16_t* out, int64_t& start, int64_t& end) const override {
+        // The auto-volume's smoothing goes on from where processing has it, over every frame in order,
+        // as processing will.
+        auto smoothed_peak = _recording.smoothed_peak;
+        uint32_t clamped = 0;
+        int64_t run_start = from;
+        int64_t run_end = from;
+
+        for (size_t i = 0; i < _count; i++) {
+            const auto& block = _slots[(_first + i) % SLOTS];
+            const auto block_start = (int64_t)block.start;
+            if (block_start >= to) {
+                break;
+            }
+
+            // A gap, where the driver dropped frames: the run of frames starts over.
+            if (i == 0 || block_start != run_end) {
+                run_start = block_start;
+            }
+            run_end = (int64_t)block.end();
+
+            const MicGain gain(_device);
+            for (size_t j = 0; j < block.frames; j++) {
+                const auto frame = block_start + (int64_t)j;
+                if (frame >= to) {
+                    break;
+                }
+
+                const auto sample = gain_sample(block.samples[j], gain, smoothed_peak, clamped);
+                if (frame >= from) {
+                    out[frame - from] = sample;
+                }
+            }
+        }
+
+        start = max(from, run_start);
+        end = max(start, min(to, run_end));
+    }
+};
+
 void I2SRecordingDevice::begin(const AudioConfiguration& audio_config, const ButtonEdges& button_edges) {
     _button_edges = &button_edges;
     _enable_audio_processing = audio_config.enable_audio_processing;
@@ -62,10 +185,9 @@ void I2SRecordingDevice::begin(const AudioConfiguration& audio_config, const But
     _reference_buffer = (int16_t*)heap_caps_malloc(_work_buffer_len, MALLOC_CAP_INTERNAL);
     ESP_ERROR_ASSERT(_reference_buffer);
 
-    // We keep the sample buffer equal to the feed buffer to keep latency down.
+    // We keep the sample buffer equal to the feed buffer to keep latency down. The read task allocates
+    // its blocks.
     _read_buffer_len = feed_chunksize * 1 /* mono */ * sizeof(int32_t);
-    _read_buffer = heap_caps_malloc(_read_buffer_len, MALLOC_CAP_INTERNAL);
-    ESP_ERROR_ASSERT(_read_buffer);
 
     FREERTOS_CHECK(xTaskCreatePinnedToCore(
         [](void* param) {
@@ -427,6 +549,30 @@ int32_t I2SRecordingDevice::scale_sample(int32_t sample, float smoothing_factor,
     return int32_t(sample * gain);
 }
 
+// A sample of the microphone as read, after the gain and the clamp, as processing gives it to the click
+// blanker, and the pre-click's search sees it. `clamped` counts the samples the clamp clipped.
+int16_t I2SRecordingDevice::gain_sample(int32_t raw, const MicGain& gain, float& smoothed_peak, uint32_t& clamped) {
+    // The INMP441 writes bits 1 through 24. To align this with a 32 bit value,
+    // the shift would have to be (source << 1) >> 8. We however need to compress
+    // the value into 16 bits. This is done with a smoothing algorithm.
+    // The value of _microphone_gain_bits determines how much
+    // bits we actually give the method. The full 24 bit range is too much (it
+    // picks up far to low volume audio), so we clip the bottom here already.
+    //
+    // The result will be 24 bits compressed into (16 + _microphone_gain_bits)
+    // bits.
+
+    const auto raw_sample = (raw << 1) >> (16 - gain.bits);
+    const auto scaled_sample =
+        gain.auto_volume ? scale_sample(raw_sample, gain.smoothing_factor, smoothed_peak) : raw_sample;
+    const auto clamped_sample = (int16_t)clamp<int32_t>(scaled_sample, INT16_MIN, INT16_MAX);
+    if (clamped_sample != scaled_sample) {
+        clamped++;
+    }
+
+    return clamped_sample;
+}
+
 bool I2SRecordingDevice::start() {
     bool result = false;
 
@@ -491,7 +637,9 @@ void I2SRecordingDevice::feed_reference_samples(const int16_t* samples, size_t c
 }
 
 // It reads the channel from begin() on, for as long as the device runs, and between recordings drops
-// what it reads. start() and stop() only flip _recording.
+// what it reads. start() and stop() only flip _recording. While the button is down in a recording it
+// holds back the last HOLD_BLOCKS blocks it read, and processes the oldest as a new one comes in; once
+// the button is up, or the recording stops, it processes all it holds.
 void I2SRecordingDevice::read_task() {
     // The frames the channel has received since begin() enabled it, through the block just read, with
     // those the driver dropped: the time base the reference lines up against at each start. It runs on
@@ -500,23 +648,18 @@ void I2SRecordingDevice::read_task() {
     // The overflows mic_frames has counted. The channel did not run before begin() enabled it.
     uint32_t counted_overflows = 0;
 
-    // What the recording keeps, which its first block resets.
     auto recording = false;
-    auto start_pending = false;
-    size_t work_buffer_offset = 0;
-    auto smoothed_peak = 1.0f;
-    uint32_t afe_generation = 0;
-    int64_t recording_time = 0;
-    auto feed_buffer_synced = false;
-    // On the heap: its history would take a good part of the stack the AFE's feed needs.
+    RecordingState state{};
+    // On the heap: its history and its search would take a good part of the stack the AFE's feed needs.
     const auto blanker = make_unique<ClickBlanker>(*_button_edges, _mic_start_time);
+    const auto held = make_unique<HeldBlocks>(*this, state, _read_buffer_len / sizeof(int32_t));
 
     while (true) {
-        size_t read;
-        ESP_ERROR_CHECK(i2s_channel_read(_chan, _read_buffer, _read_buffer_len, &read, portMAX_DELAY));
-        const auto read_time = esp_timer_get_time();
+        auto& block = held->next();
 
-        const auto samples = read / sizeof(int32_t);
+        size_t read;
+        ESP_ERROR_CHECK(i2s_channel_read(_chan, block.samples, _read_buffer_len, &read, portMAX_DELAY));
+        const auto read_time = esp_timer_get_time();
 
         // Each overflow dropped a DMA buffer of the queue, which is read in order: most likely while
         // the task was busy with the previous block, so it is counted before this one.
@@ -524,8 +667,9 @@ void I2SRecordingDevice::read_task() {
         mic_frames += (uint64_t)(overflows - counted_overflows) * _dma_frame_num;
         counted_overflows = overflows;
 
-        const auto block_start_frame = mic_frames;
-        mic_frames += samples;
+        block.start = mic_frames;
+        block.frames = read / sizeof(int32_t);
+        mic_frames += block.frames;
 
         // Between recordings the block is dropped. The block whose read returned after start() or
         // stop() is the first one in or out.
@@ -533,8 +677,14 @@ void I2SRecordingDevice::read_task() {
             if (recording) {
                 recording = false;
 
+                // What it held back is the recording's, and goes to the AFE as it would have without.
+                while (held->count()) {
+                    process_block(state, *blanker, held->front());
+                    held->pop();
+                }
+
                 // The chunk so far is not fed.
-                _dump.skip_input(work_buffer_offset / 2);
+                _dump.skip_input(state.work_buffer_offset / 2);
 
                 blanker->stop();
 
@@ -544,13 +694,17 @@ void I2SRecordingDevice::read_task() {
             continue;
         }
 
+        held->push();
+
         if (!recording) {
             recording = true;
-            start_pending = true;
-            work_buffer_offset = 0;
-            smoothed_peak = 1.0f;
-            feed_buffer_synced = false;
-            recording_time = _mic_start_time + frames_to_us(block_start_frame);
+            state = {
+                .start_pending = true,
+                .work_buffer_offset = 0,
+                .smoothed_peak = 1.0f,
+                .afe_generation = 0,
+                .feed_buffer_synced = false,
+            };
 
             // How long the block's last frame was in by the time its read returned. It takes at most a
             // DMA buffer and the task's latency. A trend over the hours means the I2S clock drifts
@@ -560,133 +714,128 @@ void I2SRecordingDevice::read_task() {
             ESP_LOGI(TAG,
                      "Recording starts at mic frame %" PRIu64 "; the block ended %" PRId64
                      " us before its read returned",
-                     block_start_frame, lateness_us);
+                     block.start, lateness_us);
 
-            blanker->start((int64_t)block_start_frame);
+            blanker->start((int64_t)block.start);
         }
 
-        // Before the block goes in, so that the windows of the edges that came in during it cover it.
-        blanker->begin_block((int64_t)block_start_frame, _click_blanking);
+        // Before the edges are read: the interrupt publishes a burst before it sets the level, so when
+        // the button is up here, the release is among the edges read below.
+        const bool hold = _button_edges->is_down();
 
-        size_t reference_read = 0;
+        // Before any of the held blocks is processed, so that the windows of the edges that came in
+        // since the last block cover them, and a release's pre-click is looked for in them.
+        blanker->read_edges(*held, _click_blanking);
 
-        {
-            auto guard = _lock.take();
+        while (held->count() > (hold ? HOLD_BLOCKS : 0)) {
+            process_block(state, *blanker, held->front());
+            held->pop();
+        }
+    }
+}
 
-            if (!feed_buffer_synced) {
-                // Sync the feed buffer with the recording offset. If the current recording
-                // time lies within the data buffered in the feed buffer, sync up the head
-                // of the feed buffer with the recording time and take samples from it.
+// A block of the recording, as read or after it was held back: the reference that lines up with it,
+// the gain, the clamp and the blanking, and the AFE's feed, or the stream when the AFE is off.
+void I2SRecordingDevice::process_block(RecordingState& recording, ClickBlanker& blanker, const MicBlock& block) {
+    const auto samples = block.frames;
+    size_t reference_read = 0;
 
-                auto feed_buffer_start_time =
-                    _feed_buffer_end_time - SAMPLES_TO_US(_feed_buffer.available() / sizeof(int16_t));
+    {
+        auto guard = _lock.take();
 
-                if (recording_time >= feed_buffer_start_time && recording_time <= _feed_buffer_end_time) {
-                    // Sync up the head of the feed buffer with the recording time.
-                    const auto skip = US_TO_SAMPLES(recording_time - feed_buffer_start_time) * sizeof(int16_t);
+        if (!recording.feed_buffer_synced) {
+            // Sync the feed buffer with the recording offset. If the block's time lies within the
+            // data buffered in the feed buffer, sync up the head of the feed buffer with the block's
+            // time and take samples from it. The time is the block's own, on the time base: one that
+            // was held back is processed up to 160 ms after its frames came in.
+            const auto block_time = _mic_start_time + frames_to_us(block.start);
 
-                    _feed_buffer.skip(skip);
+            auto feed_buffer_start_time =
+                _feed_buffer_end_time - SAMPLES_TO_US(_feed_buffer.available() / sizeof(int16_t));
 
-                    feed_buffer_synced = true;
-                }
+            if (block_time >= feed_buffer_start_time && block_time <= _feed_buffer_end_time) {
+                // Sync up the head of the feed buffer with the block's time.
+                const auto skip = US_TO_SAMPLES(block_time - feed_buffer_start_time) * sizeof(int16_t);
+
+                _feed_buffer.skip(skip);
+
+                recording.feed_buffer_synced = true;
             }
+        }
 
-            if (feed_buffer_synced) {
-                reference_read = _feed_buffer.read(_reference_buffer, samples * sizeof(int16_t));
-                if (reference_read < samples * sizeof(int16_t)) {
-                    feed_buffer_synced = false;
-                }
+        if (recording.feed_buffer_synced) {
+            reference_read = _feed_buffer.read(_reference_buffer, samples * sizeof(int16_t));
+            if (reference_read < samples * sizeof(int16_t)) {
+                recording.feed_buffer_synced = false;
             }
         }
+    }
 
-        recording_time += SAMPLES_TO_US(samples);
+    // While the fetch's task recreates the AFE, the block is dropped, with the chunk so far.
+    if (xSemaphoreTake(_afe_lock, 0) != pdTRUE) {
+        _dump.skip_input(recording.work_buffer_offset / 2 + samples);
+        recording.work_buffer_offset = 0;
+        blanker.end_block((int64_t)block.start, (int64_t)block.end(), false);
+        return;
+    }
 
-        // While the fetch's task recreates the AFE, the block is dropped, with the chunk so far.
-        if (xSemaphoreTake(_afe_lock, 0) != pdTRUE) {
-            _dump.skip_input(work_buffer_offset / 2 + samples);
-            work_buffer_offset = 0;
-            blanker->end_block((int64_t)mic_frames, false);
-            continue;
+    // The recording's first block the AFE takes. What the AFE still holds of the previous recording
+    // is not sent (_recording_start_frame). Under the lock, so a recreate does not reset the count
+    // in between, but without waiting for one, so the channel's queue does not overflow meanwhile.
+    if (recording.start_pending) {
+        recording.start_pending = false;
+        _recording_start_frame = _fed_frames.load();
+        recording.afe_generation = _afe_generation;
+    }
+
+    // A recreated AFE may take another chunk size: the chunk starts over.
+    if (recording.afe_generation != _afe_generation) {
+        recording.afe_generation = _afe_generation;
+        _dump.skip_input(recording.work_buffer_offset / 2);
+        recording.work_buffer_offset = 0;
+    }
+
+    const auto reference_samples = reference_read / sizeof(int16_t);
+    const MicGain gain(*this);
+    auto& work_buffer_offset = recording.work_buffer_offset;
+    uint32_t clamped = 0;
+
+    for (size_t i = 0; i < samples; i++) {
+        // After the gain and the clamp, so that it measures what the AFE would have taken, and before
+        // the AFE, so that the AGC never hears the button's click.
+        const auto sample = blanker.process((int64_t)(block.start + i),
+                                            gain_sample(block.samples[i], gain, recording.smoothed_peak, clamped));
+
+        const auto reference_sample = i < reference_samples ? _reference_buffer[i] : 0;
+
+        _work_buffer[work_buffer_offset++] = sample;  // Left mic.
+
+        if (_enable_audio_processing) {
+            _work_buffer[work_buffer_offset++] = reference_sample;  // Playback/reference channel.
         }
 
-        // The recording's first block the AFE takes. What the AFE still holds of the previous recording
-        // is not sent (_recording_start_frame). Under the lock, so a recreate does not reset the count
-        // in between, but without waiting for one, so the channel's queue does not overflow meanwhile.
-        if (start_pending) {
-            start_pending = false;
-            _recording_start_frame = _fed_frames.load();
-            afe_generation = _afe_generation;
-        }
-
-        // A recreated AFE may take another chunk size: the chunk starts over.
-        if (afe_generation != _afe_generation) {
-            afe_generation = _afe_generation;
-            _dump.skip_input(work_buffer_offset / 2);
-            work_buffer_offset = 0;
-        }
-
-        const auto reference_samples = reference_read / sizeof(int16_t);
-        // The shift below is undefined past 16 bits, and an MQTT audio_config may set any.
-        const uint8_t microphone_gain_bits = min<uint8_t>(_microphone_gain_bits, 16);
-        const bool auto_volume_enabled = _auto_volume_enabled;
-        const float smoothing_factor = _smoothing_factor;
-
-        auto source = (int32_t*)_read_buffer;
-        uint32_t clamped = 0;
-
-        for (int i = 0; i < samples; i++) {
-            // The INMP441 writes bits 1 through 24. To align this with a 32 bit value,
-            // the shift would have to be (source << 1) >> 8. We however need to compress
-            // the value into 16 bits. This is done with a smoothing algorithm.
-            // The value of _microphone_gain_bits determines how much
-            // bits we actually give the method. The full 24 bit range is too much (it
-            // picks up far to low volume audio), so we clip the bottom here already.
-            //
-            // The result will be 24 bits compressed into (16 + _microphone_gain_bits)
-            // bits.
-
-            const auto raw_sample = (source[i] << 1) >> (16 - microphone_gain_bits);
-            const auto scaled_sample =
-                auto_volume_enabled ? scale_sample(raw_sample, smoothing_factor, smoothed_peak) : raw_sample;
-            const auto clamped_sample = (int16_t)clamp<int32_t>(scaled_sample, INT16_MIN, INT16_MAX);
-            if (clamped_sample != scaled_sample) {
-                clamped++;
-            }
-            // After the gain and the clamp, so that it measures what the AFE would have taken, and
-            // before the AFE, so that the AGC never hears the button's click.
-            const auto sample = blanker->process((int64_t)(block_start_frame + i), clamped_sample);
-
-            const auto reference_sample = i < reference_samples ? _reference_buffer[i] : 0;
-
-            _work_buffer[work_buffer_offset++] = sample;  // Left mic.
-
+        if (work_buffer_offset * sizeof(int16_t) >= _work_buffer_len) {
             if (_enable_audio_processing) {
-                _work_buffer[work_buffer_offset++] = reference_sample;  // Playback/reference channel.
+                _dump.write_input(_work_buffer, work_buffer_offset / 2, _fed_frames);
+
+                _afe_handle->feed(_afe_data, _work_buffer);
+
+                _fed_frames += work_buffer_offset / 2;
+                _afe_fed.signal();
+            } else {
+                _data_available.call({(uint8_t*)_work_buffer, _work_buffer_len});
             }
 
-            if (work_buffer_offset * sizeof(int16_t) >= _work_buffer_len) {
-                if (_enable_audio_processing) {
-                    _dump.write_input(_work_buffer, work_buffer_offset / 2, _fed_frames);
-
-                    _afe_handle->feed(_afe_data, _work_buffer);
-
-                    _fed_frames += work_buffer_offset / 2;
-                    _afe_fed.signal();
-                } else {
-                    _data_available.call({(uint8_t*)_work_buffer, _work_buffer_len});
-                }
-
-                work_buffer_offset = 0;
-            }
+            work_buffer_offset = 0;
         }
+    }
 
-        xSemaphoreGive(_afe_lock);
+    xSemaphoreGive(_afe_lock);
 
-        blanker->end_block((int64_t)mic_frames, true);
+    blanker.end_block((int64_t)block.start, (int64_t)block.end(), true);
 
-        if (clamped) {
-            _mic_clamped += clamped;
-        }
+    if (clamped) {
+        _mic_clamped += clamped;
     }
 }
 

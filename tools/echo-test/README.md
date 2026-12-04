@@ -222,6 +222,10 @@ frame, the stream's first sample, as the firmware logs them (`main/ClickBlanker.
 - **rel ms**, **held**, **blank**, **fw P**: the release that opened the call (the first
   `Button released` before any press) as the firmware logs it: its time, how long the button was
   held, whether it was blanked, and its peak.
+- **pre ms**: where the firmware found that release's pre-click, the smaller click before the
+  contact opens, as its `Button release's pre-click` line says; `-` when it found none or did not
+  look, as with the blanker off. The call's `pre_click` in `session-analysis.json` has the line
+  whole.
 - **win dBFS**: the peak from 10 ms before the release to 60 ms after it. **1-2k%**: that
   window's energy at 1–2 kHz, where the pop rings. **around**: the peak of the ±300 ms around the
   release, outside the window. A release that stands out of the speech around it is the pop.

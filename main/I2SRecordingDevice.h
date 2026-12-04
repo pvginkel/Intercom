@@ -16,6 +16,8 @@
 #include "esp_afe_sr_iface.h"
 #include "esp_afe_sr_models.h"
 
+class ClickBlanker;
+
 // What the recording device has counted since boot.
 struct RecordingStats {
     // Microphone samples the pre-AFE gain took past 16 bits, which the clamp clipped (cause C4).
@@ -70,7 +72,7 @@ class I2SRecordingDevice {
     size_t _work_buffer_len{};
     size_t _work_buffer_capacity{};
     int16_t *_reference_buffer;
-    void *_read_buffer;
+    // A read's bytes: the read task reads blocks of a feed chunk (HeldBlocks).
     size_t _read_buffer_len;
     // From the audio configuration, also while recording (apply_audio_configuration()), or the console's
     // runtime override of the gain.
@@ -119,17 +121,28 @@ public:
     uint8_t get_microphone_gain_bits() const { return _microphone_gain_bits; }
     void set_microphone_gain_bits(uint8_t bits) { _microphone_gain_bits = bits; }
     bool is_begun() const { return _begun; }
-    // Whether the release of a long press is blanked (ClickBlanker), for the bench (the console's click
-    // command): at runtime only, not saved, on at boot. From any task; it applies from the next edge.
+    // Whether the release of a long press is blanked, and its pre-click with it (ClickBlanker), for the
+    // bench (the console's click command): at runtime only, not saved, on at boot. From any task; it
+    // applies from the next edge. The read task holds back the microphone while the button is down
+    // either way.
     void set_click_blanking(bool on) { _click_blanking = on; }
     bool is_click_blanking() const { return _click_blanking; }
 
 private:
+    // The read task's, in the .cpp: a block as read, the pre-AFE gain, what it keeps of a recording,
+    // and the blocks it holds back.
+    struct MicBlock;
+    struct MicGain;
+    struct RecordingState;
+    class HeldBlocks;
+
     void read_task();
+    void process_block(RecordingState &recording, ClickBlanker &blanker, const MicBlock &block);
     void forward_task();
     void begin_i2s(uint32_t read_frames);
     void begin_afe();
     esp_err_t create_afe(const AfeSettings &settings);
     void recreate_afe();
-    int32_t scale_sample(int32_t sample, float smoothing_factor, float &smoothed_peak);
+    static int16_t gain_sample(int32_t raw, const MicGain &gain, float &smoothed_peak, uint32_t &clamped);
+    static int32_t scale_sample(int32_t sample, float smoothing_factor, float &smoothed_peak);
 };

@@ -24,6 +24,10 @@ static constexpr uint32_t READ_TASK_STACK_SIZE = 8192;
 // keeps up, and the click blanker can look for that pre-click in them and blank it before they go to
 // the AFE. The stream is that much later while the button is down.
 static constexpr size_t HOLD_BLOCKS = 4;
+// Once the button is up, the read task processes up to this many of the blocks it holds per block it
+// reads, one more than it reads, so it catches up over as many reads as it held blocks, and the
+// channel's queue fills by no more than a block's processing a read meanwhile.
+static constexpr size_t CATCH_UP_BLOCKS = 2;
 
 // The time `frames` microphone frames take, in integer math: the time base counts frames from boot,
 // and a sum of rounded block durations would add up an error over the hours the channel runs.
@@ -80,6 +84,12 @@ struct I2SRecordingDevice::RecordingState {
     float smoothed_peak;
     uint32_t afe_generation;
     bool feed_buffer_synced;
+    // For the line at its end: the blocks processed as they came in or caught up with, how long that
+    // took, and the channel's overflows at its start.
+    uint32_t processed_blocks;
+    int64_t processing_us;
+    int64_t longest_processing_us;
+    uint32_t overflows_at_start;
 };
 
 // The blocks the read task has read and not processed yet, oldest first, in a ring of slots it allocates
@@ -225,6 +235,11 @@ void I2SRecordingDevice::begin_i2s(uint32_t read_frames) {
     while (chan_config.dma_frame_num > 256 && chan_config.dma_frame_num % 2 == 0) {
         chan_config.dma_frame_num /= 2;
     }
+    // The queue takes what comes in while the read task catches up after a release, CATCH_UP_BLOCKS a
+    // read: on the bench a block took up to 30 ms to process in the first recording after a boot, and
+    // two of them a read for four reads add some 112 ms to the queue, past the default 6 buffers' 96.
+    // 12 buffers of 256 frames, 192 ms, take 12 KB of internal RAM, 6 more.
+    chan_config.dma_desc_num = 12;
     ESP_ERROR_CHECK(i2s_new_channel(&chan_config, NULL, &_chan));
     _dma_frame_num = chan_config.dma_frame_num;
 
@@ -639,7 +654,8 @@ void I2SRecordingDevice::feed_reference_samples(const int16_t* samples, size_t c
 // It reads the channel from begin() on, for as long as the device runs, and between recordings drops
 // what it reads. start() and stop() only flip _recording. While the button is down in a recording it
 // holds back the last HOLD_BLOCKS blocks it read, and processes the oldest as a new one comes in; once
-// the button is up, or the recording stops, it processes all it holds.
+// the button is up it catches up, CATCH_UP_BLOCKS a read, and when the recording stops it processes all
+// it holds.
 void I2SRecordingDevice::read_task() {
     // The frames the channel has received since begin() enabled it, through the block just read, with
     // those the driver dropped: the time base the reference lines up against at each start. It runs on
@@ -689,6 +705,16 @@ void I2SRecordingDevice::read_task() {
                 blanker->stop();
 
                 ESP_LOGI(TAG, "Recording stopped");
+
+                // A block takes 32 ms to come in, and the channel's queue holds 192 ms (begin_i2s()): how
+                // long processing took, and the overflows, the queue's buffers lost where it fell behind.
+                ESP_LOGI(TAG,
+                         "The read task processed %" PRIu32 " blocks as they came in or caught up, %" PRId64
+                         " us a block on average and %" PRId64 " at the most; the microphone's queue overflowed %" PRIu32
+                         " times",
+                         state.processed_blocks,
+                         state.processed_blocks ? state.processing_us / state.processed_blocks : 0,
+                         state.longest_processing_us, overflows - state.overflows_at_start);
             }
 
             continue;
@@ -704,6 +730,10 @@ void I2SRecordingDevice::read_task() {
                 .smoothed_peak = 1.0f,
                 .afe_generation = 0,
                 .feed_buffer_synced = false,
+                .processed_blocks = 0,
+                .processing_us = 0,
+                .longest_processing_us = 0,
+                .overflows_at_start = overflows,
             };
 
             // How long the block's last frame was in by the time its read returned. It takes at most a
@@ -727,9 +757,19 @@ void I2SRecordingDevice::read_task() {
         // since the last block cover them, and a release's pre-click is looked for in them.
         blanker->read_edges(*held, _click_blanking);
 
-        while (held->count() > (hold ? HOLD_BLOCKS : 0)) {
+        // At most CATCH_UP_BLOCKS a read. A block takes some 20 ms to process, most of it the AFE's feed,
+        // and up to 30, so all it held at once would take longer than the channel's default queue held:
+        // on the bench it overflowed two or three buffers at each release, and the microphone and the
+        // blanking in them were lost.
+        for (size_t i = 0; i < CATCH_UP_BLOCKS && held->count() > (hold ? HOLD_BLOCKS : 0); i++) {
+            const auto start = esp_timer_get_time();
             process_block(state, *blanker, held->front());
             held->pop();
+
+            const auto took = esp_timer_get_time() - start;
+            state.processed_blocks++;
+            state.processing_us += took;
+            state.longest_processing_us = max(state.longest_processing_us, took);
         }
     }
 }

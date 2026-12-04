@@ -128,8 +128,8 @@ Ctrl-C or SIGTERM, and what was recorded is saved.
 A recording's window runs from its `recording on` to the next one's, by arrival time. In it the
 stream is placed by its counter from 0, each packet at its own length; the dump by frame index.
 A run lands in `/work/scratch/onset-runs/<UTC time>-<label>/`: per recording `rec-k-stream.wav`,
-`rec-k-dump-in.wav` (mic, reference) and `rec-k-dump-out.wav`, which starts with the chunk the AFE
-held back from the previous recording and the firmware drops; `serial.log`, the device's lines over
+`rec-k-dump-in.wav` (mic, reference) and `rec-k-dump-out.wav`, which starts with what the AFE
+made from before the recording and the firmware drops; `serial.log`, the device's lines over
 the run in the bench log's format; `meta.json`, with each recording's on and off times and log
 cursors, its first dump frames and its packet counts and losses, the arguments, the states and the
 console transcript.
@@ -141,7 +141,8 @@ as dump-in's do.
 - **rst**: the first recording after a boot: a boot in the log since the previous `recording on`,
   or, for the first, `--reset` or no `Starting recorder` in the bench log since the last boot. `?`
   when the log cannot tell.
-- **drop**: what the firmware's `Dropped the previous recording's last N ms` line says.
+- **drop**: what the firmware's `Dropped the first N ms of the AFE's output` line says (before
+  `dbfe9e6`: `Dropped the previous recording's last N ms`).
 - **onset ms**: where |x| first reaches half the first 200 ms's peak; none when that is under
   -20 dBFS. **step dBFS**: the mean of the first 100 ms. **peak dBFS@s**: the first 1.5 s's
   loudest sample.

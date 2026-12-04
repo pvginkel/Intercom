@@ -13,6 +13,10 @@ repos:
   # the real server and the real devices, here to drive the firmware on the bench from a browser.
   # Its own project.yaml setup (ffmpeg and a restore in the dotnet sidecar) runs at pod start.
   - url: https://github.com/pvginkel/IntercomServer
+  # IntercomDeploy, the server's deploy repo: config/prd/values.yaml holds the server's prd settings,
+  # such as the occasional sound's window and wait, and a push to its main is a prd deploy through
+  # Argo CD. Its lint and test run Helm and Terraform in the iac sidecar.
+  - url: https://github.com/pvginkel/IntercomDeploy
 
 capabilities:
   github: rw
@@ -29,6 +33,8 @@ tools:
   # The .NET SDK, for IntercomServer and its IntercomTestWeb. The SPA builds in the dev container,
   # which has Node; the backend runs here with -p:SkipSpaBuild=true.
   - use: dotnet
+  # Helm and Terraform, for IntercomDeploy's lint and test.
+  - use: iac
 
 # IntercomServer and its IntercomTestWeb are run here only, not in IntercomServer's own environment.
 # A projected secret reaches every command here, IntercomServer's `kc project test` included, so

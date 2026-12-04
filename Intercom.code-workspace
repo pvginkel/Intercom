@@ -21,6 +21,9 @@
     {
       "path": "../IntercomServer",
     },
+    {
+      "path": "../IntercomDeploy",
+    },
   ],
   "settings": {
     "files.associations": {

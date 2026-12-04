@@ -29,6 +29,10 @@ struct RecordingStats {
 
 class I2SRecordingDevice {
     i2s_chan_handle_t _chan;
+    // The frames of a DMA buffer, which an RX overflow drops.
+    uint32_t _dma_frame_num{};
+    // When begin() enabled the channel, taken as the time of its first frame.
+    int64_t _mic_start_time{};
     srmodel_list_t *_models;
     // The AFE, which the fetch's task recreates when its settings change. The read task feeds it and
     // fills the work buffer under _afe_lock, which the recreate holds.
@@ -51,9 +55,9 @@ class I2SRecordingDevice {
     shared_ptr<AfeRequest> _afe_request;
     atomic<bool> _afe_request_pending{};
     atomic<bool> _begun{};
+    // The read task, which runs from begin() on, takes the blocks into a recording while it is set.
     atomic<bool> _recording{};
     Callback<bool> _recording_changed;
-    Mutex _task_lock;
     Mutex _lock;
     Signal _signal;
     Callback<Span<uint8_t>> _data_available;
@@ -112,7 +116,7 @@ public:
 private:
     void read_task();
     void forward_task();
-    void begin_i2s();
+    void begin_i2s(uint32_t read_frames);
     void begin_afe();
     esp_err_t create_afe(const AfeSettings &settings);
     void recreate_afe();

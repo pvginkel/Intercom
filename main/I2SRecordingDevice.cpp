@@ -14,6 +14,12 @@ static constexpr TickType_t FETCH_TIMEOUT = pdMS_TO_TICKS(100);
 // How long set_afe_settings() waits for the recreate: a fetch's time-out, a feed, and the AFE's
 // destroy and create.
 static constexpr uint32_t AFE_RECREATE_TIMEOUT_MS = 5000;
+// The read task feeds the AFE, which takes a significantly larger than normal stack.
+static constexpr uint32_t READ_TASK_STACK_SIZE = 8192;
+
+// The time `frames` microphone frames take, in integer math: the time base counts frames from boot,
+// and a sum of rounded block durations would add up an error over the hours the channel runs.
+static int64_t frames_to_us(uint64_t frames) { return (int64_t)(frames * 1000000 / CONFIG_DEVICE_I2S_SAMPLE_RATE); }
 
 // A recreate for the fetch's task. The task shares it with the caller, so a caller that stopped
 // waiting leaves it somewhere to put the result.
@@ -32,12 +38,13 @@ void I2SRecordingDevice::begin(const AudioConfiguration& audio_config) {
     _afe_lock = xSemaphoreCreateMutex();
     ESP_ERROR_ASSERT(_afe_lock);
 
-    begin_i2s();
     // It allocates the work buffer too.
     begin_afe();
 
     // The reads and the reference keep the boot's chunk size; a recreate changes only the work buffer.
     const auto feed_chunksize = _work_buffer_len / (2 * sizeof(int16_t));
+
+    begin_i2s(feed_chunksize);
     _reference_buffer = (int16_t*)heap_caps_malloc(_work_buffer_len, MALLOC_CAP_INTERNAL);
     ESP_ERROR_ASSERT(_reference_buffer);
 
@@ -54,12 +61,36 @@ void I2SRecordingDevice::begin(const AudioConfiguration& audio_config) {
         },
         "forward_task", CONFIG_ESP_MAIN_TASK_STACK_SIZE, this, 5, nullptr, 0));
 
+    // The channel runs from here on, so the microphone goes through its start-up once, at boot, and not
+    // at the start of every recording. The read task is there to empty its queue from the first block,
+    // so it does not overflow.
+    ESP_ERROR_CHECK(i2s_channel_enable(_chan));
+    // We assume that we're taking samples from the moment we've enabled the channel.
+    _mic_start_time = esp_timer_get_time();
+
+    FREERTOS_CHECK(xTaskCreatePinnedToCore(
+        [](void* param) {
+            ((I2SRecordingDevice*)param)->read_task();
+
+            vTaskDelete(nullptr);
+        },
+        "read_task", READ_TASK_STACK_SIZE, this, 5, nullptr, 1));
+
     _begun = true;
 }
 
-void I2SRecordingDevice::begin_i2s() {
+void I2SRecordingDevice::begin_i2s(uint32_t read_frames) {
     i2s_chan_config_t chan_config = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_MASTER);
+    // A read takes whole DMA buffers. The driver skips the rest of a buffer it has begun when a read
+    // starts with its queue nearly full, and counts no overflow for it, so with reads ending inside a
+    // buffer a late read would shift the time base read_task() keeps from boot. Halved down to about
+    // the default's 240 frames, 15 ms: 256 for a read of 512.
+    chan_config.dma_frame_num = read_frames;
+    while (chan_config.dma_frame_num > 256 && chan_config.dma_frame_num % 2 == 0) {
+        chan_config.dma_frame_num /= 2;
+    }
     ESP_ERROR_CHECK(i2s_new_channel(&chan_config, NULL, &_chan));
+    _dma_frame_num = chan_config.dma_frame_num;
 
     i2s_std_config_t rx_std_cfg = {
         .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(CONFIG_DEVICE_I2S_SAMPLE_RATE),
@@ -94,7 +125,8 @@ void I2SRecordingDevice::begin_i2s() {
     ESP_ERROR_CHECK(i2s_channel_init_std_mode(_chan, &rx_std_cfg));
 
     // In the I2S interrupt: the driver had no room in its queue for a received block and dropped the
-    // oldest, because read_task() fell behind.
+    // oldest, a DMA buffer of _dma_frame_num frames, because read_task() fell behind. The read task
+    // counts them into its time base.
     const i2s_event_callbacks_t callbacks = {
         .on_recv = nullptr,
         .on_recv_q_ovf = [](i2s_chan_handle_t, i2s_event_data_t*, void* user_ctx) -> bool {
@@ -392,18 +424,8 @@ bool I2SRecordingDevice::start() {
             ESP_LOGI(TAG, "Starting recorder");
 
             result = true;
+            // The read task, which runs from begin() on, starts the recording with the block it is reading.
             _recording = true;
-
-            // AFE requires a significantly larger than normal stack.
-            const int AFE_TASK_SIZE = 8192;
-
-            FREERTOS_CHECK(xTaskCreatePinnedToCore(
-                [](void* param) {
-                    ((I2SRecordingDevice*)param)->read_task();
-
-                    vTaskDelete(nullptr);
-                },
-                "read_task", AFE_TASK_SIZE, this, 5, nullptr, 1));
         }
     }
 
@@ -426,6 +448,7 @@ bool I2SRecordingDevice::stop() {
             ESP_LOGI(TAG, "Stopping recorder");
 
             result = true;
+            // The read task drops the blocks from the one it is reading on.
             _recording = false;
         }
     }
@@ -452,32 +475,74 @@ void I2SRecordingDevice::feed_reference_samples(const int16_t* samples, size_t c
     _feed_buffer_end_time = time_us + SAMPLES_TO_US(count);
 }
 
+// It reads the channel from begin() on, for as long as the device runs, and between recordings drops
+// what it reads. start() and stop() only flip _recording.
 void I2SRecordingDevice::read_task() {
-    auto task_guard = _task_lock.take();
+    // The frames the channel has received since begin() enabled it, through the block just read, with
+    // those the driver dropped: the time base the reference lines up against at each start. It runs on
+    // from boot, so it holds only while the I2S clock and esp_timer share the crystal.
+    uint64_t mic_frames = 0;
+    // The overflows mic_frames has counted. The channel did not run before begin() enabled it.
+    uint32_t counted_overflows = 0;
 
-    // What the AFE still holds of the previous recording is not sent (_recording_start_frame). Under
-    // the lock, so a recreate does not reset the count in between.
-    xSemaphoreTake(_afe_lock, portMAX_DELAY);
-    _recording_start_frame = _fed_frames.load();
-    xSemaphoreGive(_afe_lock);
-
+    // What the recording keeps, which its first block resets.
+    auto recording = false;
+    auto start_pending = false;
     size_t work_buffer_offset = 0;
     auto smoothed_peak = 1.0f;
-    auto afe_generation = _afe_generation;
-
-    ESP_ERROR_CHECK(i2s_channel_enable(_chan));
-
-    // Capture the time we start recording. We assume that we're taking samples from
-    // the moment we've enabled the channel.
-    auto recording_time = esp_timer_get_time();
-
+    uint32_t afe_generation = 0;
+    int64_t recording_time = 0;
     auto feed_buffer_synced = false;
 
-    while (_recording) {
+    while (true) {
         size_t read;
         ESP_ERROR_CHECK(i2s_channel_read(_chan, _read_buffer, _read_buffer_len, &read, portMAX_DELAY));
+        const auto read_time = esp_timer_get_time();
 
         const auto samples = read / sizeof(int32_t);
+
+        // Each overflow dropped a DMA buffer of the queue, which is read in order: most likely while
+        // the task was busy with the previous block, so it is counted before this one.
+        const uint32_t overflows = _mic_rx_overflows;
+        mic_frames += (uint64_t)(overflows - counted_overflows) * _dma_frame_num;
+        counted_overflows = overflows;
+
+        const auto block_start_frame = mic_frames;
+        mic_frames += samples;
+
+        // Between recordings the block is dropped. The block whose read returned after start() or
+        // stop() is the first one in or out.
+        if (!_recording) {
+            if (recording) {
+                recording = false;
+
+                // The chunk so far is not fed.
+                _dump.skip_input(work_buffer_offset / 2);
+
+                ESP_LOGI(TAG, "Recording stopped");
+            }
+
+            continue;
+        }
+
+        if (!recording) {
+            recording = true;
+            start_pending = true;
+            work_buffer_offset = 0;
+            smoothed_peak = 1.0f;
+            feed_buffer_synced = false;
+            recording_time = _mic_start_time + frames_to_us(block_start_frame);
+
+            // How long the block's last frame was in by the time its read returned. It takes at most a
+            // DMA buffer and the task's latency. A trend over the hours means the I2S clock drifts
+            // against esp_timer, and a step means frames lost that the overflows did not count.
+            const auto lateness_us = read_time - (_mic_start_time + frames_to_us(mic_frames));
+
+            ESP_LOGI(TAG,
+                     "Recording starts at mic frame %" PRIu64 "; the block ended %" PRId64
+                     " us before its read returned",
+                     block_start_frame, lateness_us);
+        }
 
         size_t reference_read = 0;
 
@@ -517,6 +582,15 @@ void I2SRecordingDevice::read_task() {
             _dump.skip_input(work_buffer_offset / 2 + samples);
             work_buffer_offset = 0;
             continue;
+        }
+
+        // The recording's first block the AFE takes. What the AFE still holds of the previous recording
+        // is not sent (_recording_start_frame). Under the lock, so a recreate does not reset the count
+        // in between, but without waiting for one, so the channel's queue does not overflow meanwhile.
+        if (start_pending) {
+            start_pending = false;
+            _recording_start_frame = _fed_frames.load();
+            afe_generation = _afe_generation;
         }
 
         // A recreated AFE may take another chunk size: the chunk starts over.
@@ -584,13 +658,6 @@ void I2SRecordingDevice::read_task() {
             _mic_clamped += clamped;
         }
     }
-
-    // The chunk so far is not fed.
-    _dump.skip_input(work_buffer_offset / 2);
-
-    ESP_LOGI(TAG, "Exiting read task");
-
-    ESP_ERROR_CHECK(i2s_channel_disable(_chan));
 }
 
 // It fetches only the output the feeds have made. A fetch that waits for a feed that does not come,

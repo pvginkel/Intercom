@@ -28,6 +28,14 @@ static constexpr size_t HOLD_BLOCKS = 4;
 // reads, one more than it reads, so it catches up over as many reads as it held blocks, and the
 // channel's queue fills by no more than a block's processing a read meanwhile.
 static constexpr size_t CATCH_UP_BLOCKS = 2;
+// After a recording stops, the read task feeds the AFE this many more blocks, 256 ms, of silence, the
+// microphone and the reference both, and the fetch's task drops what they make. Between recordings the
+// AFE is not fed, and its output carries what it was fed last some 25 to 90 ms into what it makes of
+// the next recording's first frames: on the bench, when the far end still played as a recording
+// stopped, the next stream opened with a burst of up to -17 dBFS. The live microphone will not do for
+// the flush: with the reference silent the AFE cannot cancel the far end in it, and passed it on at
+// -3 dBFS. The canceller's filter is some 128 ms long, and the output lags the input up to 70 ms.
+static constexpr uint32_t FLUSH_BLOCKS = 8;
 
 // The time `frames` microphone frames take, in integer math: the time base counts frames from boot,
 // and a sum of rounded block durations would add up an error over the hours the channel runs.
@@ -451,6 +459,8 @@ esp_err_t I2SRecordingDevice::create_afe(const AfeSettings& settings) {
     _afe_generation++;
     _fed_frames = 0;
     _recording_start_frame = 0;
+    // A recording that ended before: the new AFE's output, the rest of a flush, is not its.
+    _recording_end_frame = 0;
     _afe_delay_frames = afe_delay_frames(settings);
 
     auto guard = _lock.take();
@@ -666,6 +676,8 @@ void I2SRecordingDevice::read_task() {
 
     auto recording = false;
     RecordingState state{};
+    // The blocks of the AFE's flush still to feed, after the recording stopped (FLUSH_BLOCKS).
+    uint32_t flush_blocks = 0;
     // On the heap: its history and its search would take a good part of the stack the AFE's feed needs.
     const auto blanker = make_unique<ClickBlanker>(*_button_edges, _mic_start_time);
     const auto held = make_unique<HeldBlocks>(*this, state, _read_buffer_len / sizeof(int32_t));
@@ -699,8 +711,10 @@ void I2SRecordingDevice::read_task() {
                     held->pop();
                 }
 
-                // The chunk so far is not fed.
-                _dump.skip_input(state.work_buffer_offset / 2);
+                // The recording's stream ends with what it fed; the flush's output is dropped.
+                _recording_end_frame = _fed_frames.load();
+                _recording_ended = true;
+                flush_blocks = _enable_audio_processing ? FLUSH_BLOCKS : 0;
 
                 blanker->stop();
 
@@ -717,6 +731,17 @@ void I2SRecordingDevice::read_task() {
                          state.longest_processing_us, overflows - state.overflows_at_start);
             }
 
+            // The flush goes on from the recording's last frames, the chunk so far with it.
+            if (flush_blocks) {
+                process_block(state, *blanker, block, true);
+                flush_blocks--;
+            }
+            // The chunk so far is not fed.
+            if (!flush_blocks && state.work_buffer_offset) {
+                _dump.skip_input(state.work_buffer_offset / 2);
+                state.work_buffer_offset = 0;
+            }
+
             continue;
         }
 
@@ -724,6 +749,13 @@ void I2SRecordingDevice::read_task() {
 
         if (!recording) {
             recording = true;
+
+            // A flush the recording cut short: its chunk so far is not fed.
+            if (flush_blocks) {
+                flush_blocks = 0;
+                _dump.skip_input(state.work_buffer_offset / 2);
+            }
+
             state = {
                 .start_pending = true,
                 .work_buffer_offset = 0,
@@ -775,12 +807,14 @@ void I2SRecordingDevice::read_task() {
 }
 
 // A block of the recording, as read or after it was held back: the reference that lines up with it,
-// the gain, the clamp and the blanking, and the AFE's feed, or the stream when the AFE is off.
-void I2SRecordingDevice::process_block(RecordingState& recording, ClickBlanker& blanker, const MicBlock& block) {
+// the gain, the clamp and the blanking, and the AFE's feed, or the stream when the AFE is off. Or a
+// block of the AFE's flush after it (`flush`): silence, of the microphone and the reference.
+void I2SRecordingDevice::process_block(RecordingState& recording, ClickBlanker& blanker, const MicBlock& block,
+                                       bool flush) {
     const auto samples = block.frames;
     size_t reference_read = 0;
 
-    {
+    if (!flush) {
         auto guard = _lock.take();
 
         if (!recording.feed_buffer_synced) {
@@ -815,7 +849,9 @@ void I2SRecordingDevice::process_block(RecordingState& recording, ClickBlanker& 
     if (xSemaphoreTake(_afe_lock, 0) != pdTRUE) {
         _dump.skip_input(recording.work_buffer_offset / 2 + samples);
         recording.work_buffer_offset = 0;
-        blanker.end_block((int64_t)block.start, (int64_t)block.end(), false);
+        if (!flush) {
+            blanker.end_block((int64_t)block.start, (int64_t)block.end(), false);
+        }
         return;
     }
 
@@ -825,6 +861,8 @@ void I2SRecordingDevice::process_block(RecordingState& recording, ClickBlanker& 
     if (recording.start_pending) {
         recording.start_pending = false;
         _recording_start_frame = _fed_frames.load();
+        // The output of the frames before it is dropped as the previous recording's (forward_task()).
+        _recording_ended = false;
         recording.afe_generation = _afe_generation;
     }
 
@@ -843,8 +881,9 @@ void I2SRecordingDevice::process_block(RecordingState& recording, ClickBlanker& 
     for (size_t i = 0; i < samples; i++) {
         // After the gain and the clamp, so that it measures what the AFE would have taken, and before
         // the AFE, so that the AGC never hears the button's click.
-        const auto sample = blanker.process((int64_t)(block.start + i),
-                                            gain_sample(block.samples[i], gain, recording.smoothed_peak, clamped));
+        const auto sample = flush ? (int16_t)0
+                                  : blanker.process((int64_t)(block.start + i),
+                                                    gain_sample(block.samples[i], gain, recording.smoothed_peak, clamped));
 
         const auto reference_sample = i < reference_samples ? _reference_buffer[i] : 0;
 
@@ -872,7 +911,9 @@ void I2SRecordingDevice::process_block(RecordingState& recording, ClickBlanker& 
 
     xSemaphoreGive(_afe_lock);
 
-    blanker.end_block((int64_t)block.start, (int64_t)block.end(), true);
+    if (!flush) {
+        blanker.end_block((int64_t)block.start, (int64_t)block.end(), true);
+    }
 
     if (clamped) {
         _mic_clamped += clamped;
@@ -923,10 +964,16 @@ void I2SRecordingDevice::forward_task() {
             // first frames are the recording's own.
             const auto stale = (int32_t)(_recording_start_frame + _afe_delay_frames - fetched_frames);
             const size_t drop = stale > 0 ? min((size_t)stale, frames) : 0;
+            // And the output of the frames fed after the recording stopped, the AFE's flush.
+            size_t end = frames;
+            if (_recording_ended) {
+                const auto left = (int32_t)(_recording_end_frame + _afe_delay_frames - fetched_frames);
+                end = left > 0 ? min((size_t)left, frames) : 0;
+            }
             fetched_frames += frames;
             dropped_frames += drop;
 
-            if (drop == frames) {
+            if (drop >= end) {
                 continue;
             }
             if (dropped_frames) {
@@ -935,7 +982,7 @@ void I2SRecordingDevice::forward_task() {
                 dropped_frames = 0;
             }
 
-            _data_available.call({(uint8_t*)(res->data + drop), (frames - drop) * sizeof(int16_t)});
+            _data_available.call({(uint8_t*)(res->data + drop), (end - drop) * sizeof(int16_t)});
         }
     }
 }

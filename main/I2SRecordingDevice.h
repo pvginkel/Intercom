@@ -48,9 +48,13 @@ class I2SRecordingDevice {
     // The frames fed to this AFE. The fetch's task fetches only what they made.
     atomic<uint32_t> _fed_frames{};
     // The first frame the recording fed, set under _afe_lock before its first feed. The output of the
-    // frames before it is the previous recording's tail, which the AFE held back until this one fed it:
-    // the fetch's task drops it.
+    // frames before it, the end of the previous recording's flush that the AFE held back until this one
+    // fed it, or a new AFE's first: the fetch's task drops it.
     atomic<uint32_t> _recording_start_frame{};
+    // Once the recording stopped, the frame after its last one, which the read task sets before it
+    // flushes the AFE: the fetch's task drops the output of the frames from there on.
+    atomic<uint32_t> _recording_end_frame{};
+    atomic<bool> _recording_ended{};
     // How many frames the AFE's output lags its input (afe_delay_frames()), set with the AFE.
     atomic<uint32_t> _afe_delay_frames{};
     // A feed, or a recreate to do, for the fetch's task.
@@ -137,7 +141,7 @@ private:
     class HeldBlocks;
 
     void read_task();
-    void process_block(RecordingState &recording, ClickBlanker &blanker, const MicBlock &block);
+    void process_block(RecordingState &recording, ClickBlanker &blanker, const MicBlock &block, bool flush = false);
     void forward_task();
     void begin_i2s(uint32_t read_frames);
     void begin_afe();

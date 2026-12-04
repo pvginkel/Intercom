@@ -17,31 +17,31 @@ suppressor on, and stop the AGC from lifting the leftover echo (symptoms 1 and 2
 microphone gain if the test shows clipping (2 and 3); and, server-side, lower IntercomServer's
 ChatGPT mic gate, which today throws away quiet speech (3). Release only after a bench OTA check.
 
-## Where it stands (2026-11-29)
+## Where it stands (2026-12-04)
 
 **Released (W10, 2026-11-29 17:16 UTC).** esp-libs `2378e24` and Intercom `676abb5` are
 pushed. Firmware/Intercom #97 released `676abb5`, and every intercom with OTA on runs it: FD
-with `aggr`, the volume cap and the notch at 223 Hz, −10 dB, Q 6.
+with `aggr`, the volume cap and the notch at 223 Hz, −10 dB, Q 6. Since then only the main
+task's stack at 8192 (`5548068`), docs and environment files went out; the latest release is
+`f5c2f21` (Firmware/Intercom #100, 2026-12-04).
 
-**Paused by the operator (2026-11-29 ~17:45 UTC)**, to come back to later. ICOM-7 tracks it.
+**Paused by the operator (2026-11-29 ~17:45 UTC), taken up again on 2026-12-04 for the start
+of a call (W12).** ICOM-7 tracks it.
 
 **Handover.** For a new session, the state in one place:
-- **Unpushed on local `main`, on purpose.** The plan's updates since `676abb5`, and `5548068`,
-  which raises the main task's stack from 6144 to 8192 bytes (W10, item 3). They go out with
-  the next firmware push: another session is changing the firmware, and a push releases even
-  docs. The stack change has passed its own bench OTA check. esp-libs is even with
-  `origin/main`.
-- **The local `sdkconfig`** has the 8192 too, edited by hand rather than regenerated, so as not
-  to disturb the other session's builds.
-- **The bench:** intercom_6 runs a clean v2 build of `806a5c1` plus the stack change, in
-  `/work/scratch/candidate/v2`.
-  - The notch is on at 223 Hz, −10 dB, Q 6, in NVS.
-  - Also in NVS: `microphone_gain_bits` 3, volume 0.8 and `volume_scale_high` −14.6.
-  - OTA is off for it in IoT Support.
-  - It has the new partition table, since a bench flash writes the build's. The boot log shows
-    `Found partition 'coredump' @ 3f0000 65536 bytes`. Then the uploader logs `No core dump
-    found to upload, error ESP_ERR_INVALID_SIZE`, which is a blank partition, as expected.
-    The fleet's old table gives the `No core dump partition found!` it always has.
+- **The start of a call is fixed on the bench (W12), unreleased.** The thump (the mic woke up
+  at every call: `de688b5`), the stale 38 ms opening (the AFE's delay: `dbfe9e6`) and the
+  button's click (`ad9f542`, `00dcba3`, `cc6b389`). Round 3 of real calls on `cc6b389` is to
+  come. Release: pending the bench OTA check and the push.
+- **Unpushed on local `main`:** `f560133` to `cc6b389`, W12's five firmware commits and the
+  harness's two (`tools/echo-test/onset.py`). esp-libs is even with `origin/main`.
+- **The bench:** intercom_6 (v2) runs `00dcba3` (round 2's build); `cc6b389` goes on it for
+  round 3 once its USB port is back (it dropped off at 19:22 UTC). OTA is off for it in IoT
+  Support. In NVS: `microphone_gain_bits` 3, volume 0.8, `volume_scale_high` −14.6, and the
+  notch off since Calibrate (next steps, item 3). It has the new partition table (W9).
+- **Left open from the start of a call (W12):** the hang-up press clips the mic too (ICOM-9);
+  intercom_9's idle tone; a 50 Hz hum during playback. The fresh canceller after a boot is
+  ICOM-6 (W5).
 - **The coredump partition over the air is parked** (operator, 2026-11-29): see W9.
 - **Uncommitted:** nothing of this plan's, in either repo.
 - **The notch shortcuts from the tuning call** (`~/bin/na`, `nb`, `noff`) are deleted: the test
@@ -52,8 +52,8 @@ with `aggr`, the volume cap and the notch at 223 Hz, −10 dB, Q 6.
   it (core dump, reboot). A boot should retry instead.
 - **The environment holds the `iotsupport-agent` secret** (`295d26d`), for Enable OTA on the
   bench.
-- **Next, when the operator comes back to it:** W5.2 or ICOM-6. Every intercom is calibrated
-  (next steps, item 3).
+- **Next:** round 3 of W12's calls on `cc6b389`, then the bench OTA check and the push (W12).
+  After that ICOM-9 (the hang-up click), then W5.2 or ICOM-6.
   The other open items are in ICOM-7.
 
 Done and measured on the bench intercom (intercom_6, a spare production unit):
@@ -89,6 +89,10 @@ Done and measured on the bench intercom (intercom_6, a spare production unit):
     notch as it was.
 - The coredump partition (W9, `aad9f1f`): in `partitions.csv` only. Each intercom gets it at
   its next USB flash; no flash round for it.
+- **The start of a call** (W12, 2026-12-04, symptom 4). The thump was the mic waking up at
+  every call; its clock now runs from boot (`de688b5`), and the stream's first 100 ms went from
+  −10.1 dBFS to the room's noise. The 38 ms stale opening was the AFE's delay (`dbfe9e6`). The
+  pop was the button's release, now blanked before the AFE (`ad9f542`, `00dcba3`, `cc6b389`).
 
 What the measurements left:
 
@@ -100,6 +104,8 @@ What the measurements left:
   probably reverb past the canceller's ~128 ms filter.
 - **Symptom 3** is mostly the server's mic gate (W7); slice 006 lowers it to 500. At bits 3
   the operator's voice clears 500 in 72% of its frames.
+- **Symptom 4's remainder** (W12): the hang-up press clips the mic at the call's end (ICOM-9).
+  Found on the way and left: intercom_9's idle tone, and a 50 Hz hum during playback.
 
 Next, in this order:
 
@@ -127,8 +133,11 @@ Next, in this order:
      outside the 150–350 Hz search window, and the operator ruled the window stays as it is.
 
    - **Parked (operator, 2026-11-29):** a louder sweep that finds where a unit starts to rattle.
-4. W5.2 (ducking while the canceller is fresh), with the harness's `--fresh`.
-5. Later: the chamber echo (W11.3, item 3), and a crash on the bench, to show a core dump fits
+4. **W12, the start of a call:** round 3 of real calls on `cc6b389`, then the bench OTA check
+   (CLAUDE.md) and the push, on the operator's go.
+5. ICOM-9, the hang-up press's click (W12).
+6. W5.2 (ducking while the canceller is fresh), with the harness's `--fresh`, or ICOM-6.
+7. Later: the chamber echo (W11.3, item 3), and a crash on the bench, to show a core dump fits
    64 KB and uploads (W9).
 
 ## Symptoms
@@ -136,6 +145,7 @@ Next, in this order:
 1. The first word or few words of far-end audio come back as echo; after that it is acceptable.
 2. A soft residual echo is always there.
 3. ChatGPT has trouble hearing the operator.
+4. Every call opens with a thump, and a pop follows within its first second (ICOM-7; W12).
 
 ## Causes, most likely first
 
@@ -334,7 +344,8 @@ value, so the change is an `audio_config` push to each, or a one-time migration.
 
 Measured: only a freshly created canceller leaks; idle time does not undo it. In production the
 AFE is created at boot, and intercoms boot on OTA installs and the rare fleet-wide panic (W9),
-so it is the first call after a release. Two parts:
+so it is the first call after a release. Not the thump and the pop that open every call: those
+are the mic's and the button's (W12). Two parts:
 
 1. Apply `audio_config` without a reboot, so a settings change does not reset the canceller.
    **Partly done (`f642f3a`):** `microphone_gain_bits`, `recording_auto_volume_enabled` and
@@ -352,9 +363,10 @@ so it is the first call after a release. Two parts:
    ducking: train the canceller silently at boot by feeding the AFE noise run through a stored
    speaker-to-mic impulse response. esp-sr's AEC has no way to save or load its state.
 
-### W6 Mic RX overflow (C6) — todo, only if W1c counts any
+### W6 Mic RX overflow (C6) — done in W12 (`de688b5`)
 
-Re-anchor `recording_time` when an overflow fires.
+Re-anchor `recording_time` when an overflow fires. Since `de688b5` the reference lines up
+against a time base counted in mic frames, each overflow's dropped DMA buffer counted in.
 
 ### W7 IntercomServer, ChatGPT input (C1, C7) — needs operator
 
@@ -429,7 +441,7 @@ rest of it. It plays audio, so it waits for an audio session. After it,
   still held, the kind of onset artefact the voice-assistant project suspects. A recording now
   discards the AFE output of frames fed before it started; the canceller is not reset. Whether
   the AFE's own ~38 ms delay still lets some of the tail through shows in the dump on the next
-  audio session.
+  audio session. It did, the last 38 ms; `dbfe9e6` drops them (W12).
 - **Done (`e3ec780`): `sys_evt` had 288 of 2304 bytes of stack left**; it has 1660 of 3584 now.
   The main task had 1972 of 6144 left with OTA off; the update check runs on it, so the bench
   OTA check measures it with OTA on.
@@ -642,10 +654,122 @@ To do:
 3. **The chamber echo:** a reverb the operator hears in the AFE output, probably past the
    canceller's ~128 ms filter. Minor; for later.
 
+### W12 Start of call: the thump, the stale opening and the button's click (ICOM-7)
+
+**Fixed on the bench (2026-12-04); round 3 of real calls and the release to come.** Measured on
+intercom_6 (v2) with `tools/echo-test/onset.py` (`f560133`, `c0f2d0a`; the harness README says
+how to run it): `run` switches recording on and off from the console and captures each
+recording's stream, AFE dump and serial log; `analyze` measures each one's first 1.5 s;
+`compare` sets runs side by side, first after a restart against later; `session` records the
+operator's real calls one by one, detached, the blanker alternating; `analyze-session` measures
+those. Runs land in `/work/scratch/onset-runs/`, not kept.
+
+**The symptoms, as ICOM-7 measured them in production recordings:**
+- every call opens with a thump: the mic to about −24 000 (−2.6 to −2.7 dBFS) within 10 ms,
+  held ~100 ms, below −36 dBFS by 250–410 ms, 80–99.9% of it below 100 Hz;
+- a 3 ms full-scale pop with a 1–2 kHz ring, 0.24–0.89 s in;
+- the first recording after a restart steps a second time, to ~−22 900 at ~0.41 s;
+- later recordings open with a 38 ms chunk of the previous recording's tail (intercom_9's idle
+  tone).
+
+**1. The thump: the mic woke up at every call.** The INMP441 goes to standby whenever its I2S
+clock stops, and the firmware started and stopped the mic's I2S channel with every recording
+(`read_task` enabled it at the start and disabled it at the end). The datasheet
+(DS-INMP441-00 rev 1.1): standby when SCK stops; normal operation 2^14 SCK cycles after SCK
+restarts (16 ms at our 1.024 MHz); zero output for 2^18 SCK cycles after power-up (256 ms); the
+DC-blocking high-pass corner scales with the sample rate.
+
+On the bench, release `f5c2f21`, mic only, recording on and off from the console:
+- the AFE's input (the mic after the gain, before the AFE) is zero for 23 ms, steps to
+  −6.2 dBFS at 60 ms and settles by 0.35 s, 100% of it below 100 Hz, in every recording;
+- with the AFE bypassed (`audio enable_audio_processing false`) the stream opens with the same
+  step, so it is the mic's, not the AFE's;
+- with the AGC off the stream peaks at −6.2 dBFS instead of −2.7: the AGC lifts it 3.5 dB. NS
+  off changes nothing. The AFE stretches the decay to 0.43–1.40 s in some recordings;
+- unchanged after 3 hard resets, a soft restart and 30 s gaps.
+
+The second step came once, on the first recording after a flash, the mic unclocked since boot:
+148 ms of zeros, the thump, then a second step at 0.385 s (0.423 s in the stream). It too is in
+the mic's own samples.
+
+**Fix (`de688b5`):** the channel is enabled once at boot, and one read task reads it from then
+on and drops the blocks between recordings. The reference lines up against a time base counted
+in mic frames from the enable, the overflows' dropped DMA buffers counted in (W6); the DMA
+buffers are sized so each read takes whole ones, 256 frames. The read task logs each start's
+mic frame and how late its read returned: −16 to +871 µs over the day, no drift, since the I2S
+clock and `esp_timer` share the crystal.
+
+| | before (`f5c2f21`) | after (`de688b5`) |
+|---|---|---|
+| recordings | 21: 4 first after a restart, 17 later | 12 |
+| stream's first 100 ms, mean | −10.1 dBFS | −64 to −101, median −88 dBFS: the room's noise |
+| first 1.5 s, peak | −2.7 dBFS in all | the room's sounds, −17 to −57 dBFS |
+| share below 100 Hz | 100% | 2–92% (the room) |
+
+**2. The stale opening: the AFE's delay.** The AFE's output lags its input: FD's canceller by
+32 ms, VC's by 90, WebRTC NS by 6 more; the AGC, the NLP and the filter add none. Measured with
+esp-sr 2.4.6 from the dump: FD 38.0 ms by default and 32 with NS off, VC 96 and 90. `6d74613`
+(W9) dropped output frame n for input frame n, ignoring the lag, so each recording still opened
+with the previous one's last 38 ms, and the first after a boot with 38 ms the new AFE made from
+nothing. An `afe reset` before each recording turned the chunk into near-silence at −85 dBFS:
+a new AFE has no tail.
+
+**Fix (`dbfe9e6`):** the drop takes the delay, set with each AFE from its settings. Each stream
+now starts exactly at the AFE output of its recording's first input frame, by exact sample match
+against the dump (frame 608 after a reset, 1120 later). The firmware drops 38 ms after a reset
+and 70 ms later (32 held back plus 38); 96 and 128 ms on VC.
+
+**3. The pop: the button's release.** A ChatGPT call starts on a long press, which Controls
+fires once the button has been held 500 ms, still down; the server then starts the recording,
+so the release comes 0.2–0.9 s into the stream. Ruled out first: no pop in any of 33 mic-only
+recordings, and the speaker's start and stop (streams of silence and of a −30 dBFS tone) leave
+no transient.
+
+Proved with the operator's real calls on the bench, recorded by `onset.py session`, the
+firmware logging each button edge's frame:
+- **Round 1** (6 calls, the blanker alternating): in all 4 calls with the blanker off, a pop
+  within 60 ms of the release, 0.25–0.31 s in, the mic clipped (peak 0 dBFS, 8–25 clipped
+  samples). The main click lies 2.0 ms before to 29.5 ms after the contact opens (13 clicks,
+  presses and releases).
+- **Fix (`ad9f542`):** a GPIO interrupt times the button's edges (`main/ButtonEdges`), and
+  `main/ClickBlanker` zeroes the mic from 5 ms before to 35 ms after the release of a press
+  held 500 ms or more, with 2 ms raised-cosine fades. It runs after the gain and before the
+  AFE, so the AGC never hears the click. A short press (the hang-up) is logged, not blanked.
+  The console's `click on|off` switches it until the next boot.
+- One call in round 1 misread the long press as short: the level read at a burst's first edge
+  was a bounce's. **Fix (`00dcba3`):** a burst's direction comes from where the burst before
+  left the pin.
+- **Round 2** (6 calls, the blanker on): all 6 releases blanked, the release window in the
+  stream at −11.6 to −25.2 dBFS (blanker off: −2.7 to −3.1). But a smaller pre-click 11–59 ms
+  *before* the contact opens (−2 to −29 dBFS above 700 Hz, rising 25–45 dB within 2 ms, gone
+  in ~10 ms), in all 12 releases of both rounds, left a pop in 5 of 6.
+- **Fix (`cc6b389`):** while the button is down in a recording, the read task holds the mic
+  back by up to 4 blocks (128 ms). On a long press's release a detector looks for the
+  pre-click over [edge − 80 ms, edge − 5 ms): the largest 1 ms bucket of |x[n] − x[n−1]|, if
+  it is 20 dB or more over the window's median and −40 dBFS or more. It blanks 16 ms around
+  it. Offline on the 12 calls: 12 of 12 found, and 1 hit on 106 speech windows without a
+  button. The stream runs up to 128 ms late while the button is held, and catches up at the
+  release.
+- Round 3 (cc6b389): pending.
+
+**Speech at the call's open.** The operator talked as the green light came on. Speech starts
+170–430 ms into the stream, the stream's speech onset within 0–30 ms of the mic's, with no
+thump under it. When the release falls in a word, the blanking removes at most ~15 ms beyond
+what the clipping click destroys.
+
+**Left open, not this work's:**
+- the hang-up press clips the mic too: its press and release clicks reach full scale in the
+  stream's last 0.1–0.25 s. Carded as ICOM-9;
+- ICOM-6, the fresh canceller after a boot (W5);
+- intercom_9's idle tone;
+- the 50 Hz hum during playback.
+
+Release: pending the bench OTA check and the push.
 
 ## Needs the operator
 
 - An OK for each audio session on the bench (W8's DMA, W5.2): the speaker plays.
+- W12: round 3's calls on the bench, and the go for the push after the bench OTA check.
 - W7: the rulings the voice-assistant project puts to them.
 
 Settled 2026-11-29: the notch shipped in `676abb5`, on by default, and a test mode tunes it
@@ -682,3 +806,11 @@ project's environments share, and is pushed from here.
   parked. The operator calibrated the fleet: only Woonkamer (intercom_10) keeps a notch, at
   243 Hz. On the bench unit, gluing loose wires took away the 227 Hz resonance. The `416372c`
   release reached every intercom online; the bench unit runs `806a5c1`, with OTA off.
+- 2026-12-04: the start of a call (W12, symptom 4), with the new `onset.py` (`f560133`). The
+  thump was the INMP441 waking up at every recording, since the firmware stopped its clock
+  between calls; the clock runs from boot now (`de688b5`), and the stream's first 100 ms went
+  from −10.1 dBFS to the room's −88. The stale 38 ms opening was the AFE's delay, which the
+  drop now takes (`dbfe9e6`). The pop was the push button's release, 0.2–0.9 s into the stream:
+  two rounds of the operator's real calls (`onset.py session`, `c0f2d0a`) proved it, and the
+  mic is blanked around the release (`ad9f542`, `00dcba3`) and its pre-click (`cc6b389`). Round
+  3 on `cc6b389`, the bench OTA check and the push are to come. The hang-up click is ICOM-9.

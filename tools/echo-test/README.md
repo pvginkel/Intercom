@@ -128,8 +128,9 @@ Ctrl-C or SIGTERM, and what was recorded is saved.
 A recording's window runs from its `recording on` to the next one's, by arrival time. In it the
 stream is placed by its counter from 0, each packet at its own length; the dump by frame index.
 A run lands in `/work/scratch/onset-runs/<UTC time>-<label>/`: per recording `rec-k-stream.wav`,
-`rec-k-dump-in.wav` (mic, reference) and `rec-k-dump-out.wav`, which starts with what the AFE
-made from before the recording and the firmware drops; `serial.log`, the device's lines over
+`rec-k-dump-in.wav` (mic, reference), which ends with the 256 ms of silence the firmware flushes
+the AFE with after a recording, and `rec-k-dump-out.wav`, which starts with what the AFE made from
+before the recording and the firmware drops; `serial.log`, the device's lines over
 the run in the bench log's format; `meta.json`, with each recording's on and off times and log
 cursors, its first dump frames and its packet counts and losses, the arguments, the states and the
 console transcript.

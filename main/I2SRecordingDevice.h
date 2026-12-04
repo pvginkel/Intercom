@@ -48,6 +48,8 @@ class I2SRecordingDevice {
     // frames before it is the previous recording's tail, which the AFE held back until this one fed it:
     // the fetch's task drops it.
     atomic<uint32_t> _recording_start_frame{};
+    // How many frames the AFE's output lags its input (afe_delay_frames()), set with the AFE.
+    atomic<uint32_t> _afe_delay_frames{};
     // A feed, or a recreate to do, for the fetch's task.
     Signal _afe_fed;
     // A recreate the fetch's task is to do, under _lock.

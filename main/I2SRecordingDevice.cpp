@@ -21,6 +21,18 @@ static constexpr uint32_t READ_TASK_STACK_SIZE = 8192;
 // and a sum of rounded block durations would add up an error over the hours the channel runs.
 static int64_t frames_to_us(uint64_t frames) { return (int64_t)(frames * 1000000 / CONFIG_DEVICE_I2S_SAMPLE_RATE); }
 
+// How many frames the AFE's output lags its input: output frame n is made from input frame n minus
+// this, so the first output frames of a recording are made from what was fed before it. Measured on
+// the bench with esp-sr 2.4.6 at 16 kHz, from the AFE dump (tools/echo-test/onset.py, its D column):
+// FD's canceller 32 ms, VC's 90 ms, and WebRTC NS 6 ms more; the AGC, the NLP and the filter length
+// add none. An esp-sr upgrade measures it again.
+static uint32_t afe_delay_frames(const AfeSettings& settings) {
+    const uint32_t aec_ms = settings.type == AFE_TYPE_VC ? 90 : 32;
+    const uint32_t ns_ms = settings.ns ? 6 : 0;
+
+    return (aec_ms + ns_ms) * CONFIG_DEVICE_I2S_SAMPLE_RATE / 1000;
+}
+
 // A recreate for the fetch's task. The task shares it with the caller, so a caller that stopped
 // waiting leaves it somewhere to put the result.
 struct I2SRecordingDevice::AfeRequest {
@@ -300,6 +312,7 @@ esp_err_t I2SRecordingDevice::create_afe(const AfeSettings& settings) {
     _afe_generation++;
     _fed_frames = 0;
     _recording_start_frame = 0;
+    _afe_delay_frames = afe_delay_frames(settings);
 
     auto guard = _lock.take();
     _afe_settings = settings;
@@ -669,7 +682,7 @@ void I2SRecordingDevice::forward_task() {
     // What the AFE holds back: it has a fetch chunk ready once this much more has been fed. In esp-sr
     // 2.4.6 that is a feed chunk, for VC and FD alike (measured on the bench); a time-out raises it.
     uint32_t held_back_frames = _afe_handle->get_feed_chunksize(_afe_data);
-    // Of the previous recording's tail, what this recording's fetches have dropped so far.
+    // Of the output made from before this recording, what this recording's fetches have dropped so far.
     uint32_t dropped_frames = 0;
 
     while (true) {
@@ -699,8 +712,10 @@ void I2SRecordingDevice::forward_task() {
             const size_t frames = res->data_size / sizeof(int16_t);
             _dump.write_output(res->data, frames, fetched_frames);
 
-            // The frames fed before this recording started: the previous one's tail.
-            const auto stale = (int32_t)(_recording_start_frame - fetched_frames);
+            // The output of the frames fed before this recording started, which comes the AFE's delay
+            // later: the previous recording's tail, or what a new AFE gives before its first frame. Its
+            // first frames are the recording's own.
+            const auto stale = (int32_t)(_recording_start_frame + _afe_delay_frames - fetched_frames);
             const size_t drop = stale > 0 ? min((size_t)stale, frames) : 0;
             fetched_frames += frames;
             dropped_frames += drop;
@@ -709,7 +724,7 @@ void I2SRecordingDevice::forward_task() {
                 continue;
             }
             if (dropped_frames) {
-                ESP_LOGI(TAG, "Dropped the previous recording's last %" PRIu32 " ms, which the AFE held",
+                ESP_LOGI(TAG, "Dropped the first %" PRIu32 " ms of the AFE's output, made from before this recording",
                          dropped_frames * 1000 / CONFIG_DEVICE_I2S_SAMPLE_RATE);
                 dropped_frames = 0;
             }

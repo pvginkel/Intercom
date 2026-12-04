@@ -59,7 +59,7 @@ BOOT_BANNER = "ESP-ROM:"
 # I2SRecordingDevice::start(), on `recording on`, and its error when it was recording already.
 STARTING_RECORDER = "Starting recorder"
 # I2SRecordingDevice::forward_task(): the previous recording's output the AFE held, not sent.
-DROPPED_LINE = re.compile(r"Dropped the previous recording's last (\d+) ms")
+DROPPED_LINE = re.compile(r"Dropped (?:the previous recording's last|the first) (\d+) ms")
 WARNING_LINE = re.compile(r"^[WE] \(\d+\) ")
 BOOT_TIMEOUT_S = 60
 # After an `audio` change, how long a restart has to start for the run to wait it out.

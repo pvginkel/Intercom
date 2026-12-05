@@ -16,15 +16,25 @@ projects:
     # (idf.py -DHARDWARE_VERSION=1 build, then =2), which makes every second build a full
     # rebuild. Here each revision gets its own build directory instead, so both stay
     # incremental. Same compiler, same flags, same artifacts — only the output path differs.
+    #
+    # Each build starts, as CI's clean clone does, from the defaults: the revision's sdkconfig
+    # is build/vN/sdkconfig, removed and regenerated from SDKCONFIG_DEFAULTS (the top-level
+    # CMakeLists.txt) on every build, so a stale root sdkconfig is never read and a change to
+    # sdkconfig.defaults always lands. `reconfigure` re-runs CMake every time, which re-globs
+    # main/ (SRC_DIRS "."), so a new source file there is compiled without a manual step.
     build:
-      - cexec esp-idf idf.py -B build/v1 -DHARDWARE_VERSION=1 build
-      - cexec esp-idf idf.py -B build/v2 -DHARDWARE_VERSION=2 build
+      - rm -f build/v1/sdkconfig
+      - cexec esp-idf idf.py -B build/v1 -DSDKCONFIG=build/v1/sdkconfig -DHARDWARE_VERSION=1 reconfigure build
+      - rm -f build/v2/sdkconfig
+      - cexec esp-idf idf.py -B build/v2 -DSDKCONFIG=build/v2/sdkconfig -DHARDWARE_VERSION=2 reconfigure build
 
     test:
       # Both firmware builds first, the same commands as `build`: the dev workflow's per-phase gate
       # is test and lint, and without them the firmware would first compile in the loop-tail sweep.
-      - cexec esp-idf idf.py -B build/v1 -DHARDWARE_VERSION=1 build
-      - cexec esp-idf idf.py -B build/v2 -DHARDWARE_VERSION=2 build
+      - rm -f build/v1/sdkconfig
+      - cexec esp-idf idf.py -B build/v1 -DSDKCONFIG=build/v1/sdkconfig -DHARDWARE_VERSION=1 reconfigure build
+      - rm -f build/v2/sdkconfig
+      - cexec esp-idf idf.py -B build/v2 -DSDKCONFIG=build/v2/sdkconfig -DHARDWARE_VERSION=2 reconfigure build
       # ../esp-libs/esp-audio-support/test: the audio component's pure core against GoogleTest,
       # natively. Its configure fails on an include of anything but the C++ standard library in the
       # pure core. It runs here because esp-libs has no gates of its own, and the firmware's playback

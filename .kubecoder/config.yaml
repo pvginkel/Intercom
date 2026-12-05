@@ -5,10 +5,9 @@
 # main/idf_component.yml declares path dependencies at ../../esp-libs/<component>. That is
 # the layout CI arranges too (the Jenkinsfile clones esp-libs beside the checkout). Without
 # it the build stops at CMake configure with a missing component path. It is reference-only
-# here — nothing in this environment writes to it — hence `shared: true`.
+# here — nothing in this environment writes to it.
 repos:
   - url: https://github.com/pvginkel/esp-libs
-    shared: true
   # IntercomServer, for its IntercomTestWeb: the browser harness that simulates intercoms against
   # the real server and the real devices, here to drive the firmware on the bench from a browser.
   # Its own project.yaml setup (ffmpeg and a restore in the dotnet sidecar) runs at pod start.
@@ -59,8 +58,8 @@ preamble:
     ESP32-S3 intercom firmware. Two hardware revisions are built from one tree, selected
     with -DHARDWARE_VERSION=1|2; `kc project build` builds both, into build/v1 and build/v2.
 
-    /work/esp-libs is a shared, reference-only checkout that the build depends on. Never
-    write to it — it is mounted from a clone every environment of this project shares.
+    /work/esp-libs is a reference-only checkout that the build depends on, cloned beside
+    this repo. Never write to it.
 
     Every command run through `cexec esp-idf` prints an ESP-IDF activation banner before
     its own output — three Python-detection lines on stdout and an activation block on

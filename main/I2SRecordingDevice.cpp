@@ -724,8 +724,8 @@ void I2SRecordingDevice::read_task() {
                 // long processing took, and the overflows, the queue's buffers lost where it fell behind.
                 ESP_LOGI(TAG,
                          "The read task processed %" PRIu32 " blocks as they came in or caught up, %" PRId64
-                         " us a block on average and %" PRId64 " at the most; the microphone's queue overflowed %" PRIu32
-                         " times",
+                         " us a block on average and %" PRId64
+                         " at the most; the microphone's queue overflowed %" PRIu32 " times",
                          state.processed_blocks,
                          state.processed_blocks ? state.processing_us / state.processed_blocks : 0,
                          state.longest_processing_us, overflows - state.overflows_at_start);
@@ -881,9 +881,10 @@ void I2SRecordingDevice::process_block(RecordingState& recording, ClickBlanker& 
     for (size_t i = 0; i < samples; i++) {
         // After the gain and the clamp, so that it measures what the AFE would have taken, and before
         // the AFE, so that the AGC never hears the button's click.
-        const auto sample = flush ? (int16_t)0
-                                  : blanker.process((int64_t)(block.start + i),
-                                                    gain_sample(block.samples[i], gain, recording.smoothed_peak, clamped));
+        const auto sample =
+            flush ? (int16_t)0
+                  : blanker.process((int64_t)(block.start + i),
+                                    gain_sample(block.samples[i], gain, recording.smoothed_peak, clamped));
 
         const auto reference_sample = i < reference_samples ? _reference_buffer[i] : 0;
 

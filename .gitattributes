@@ -1,0 +1,12 @@
+# Every text file is stored and checked out with LF line endings, whatever the
+# platform or the committer's core.autocrlf.
+* text=auto eol=lf
+
+# A Windows batch file keeps CRLF: cmd.exe misreads labels and jumps in one
+# saved with LF.
+*.bat text eol=crlf
+
+# The binary file types the tree holds: audio and 3D models.
+*.wav binary
+*.stl binary
+*.3mf binary

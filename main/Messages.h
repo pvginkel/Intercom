@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #define MSG_STARTING "Opstarten..."
 #define MSG_FAILED_TO_CONNECT "Kan niet verbinden"
